@@ -31,7 +31,11 @@ export default tseslint.config(
     },
   },
   {
-    files: ["src/components/ui/**/*.{ts,tsx}"],
+    files: [
+      "src/components/ui/**/*.{ts,tsx}",
+      "src/test/**/*.{ts,tsx}",
+      "**/*.test.{ts,tsx}",
+    ],
     rules: {
       "react-refresh/only-export-components": "off",
     },
