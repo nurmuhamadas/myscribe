@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Download,
   FileAudio,
   Folder as FolderIcon,
   FolderInput,
@@ -20,6 +21,7 @@ import {
   type WorkspaceBreadcrumbItem,
 } from "@/components/ProjectWorkspaceLayout";
 import { RenameFolderDialog } from "@/components/RenameFolderDialog";
+import { RenameItemDialog } from "@/components/RenameItemDialog";
 import { UploadItemDialog } from "@/components/UploadItemDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -43,6 +45,7 @@ import {
   type Folder,
 } from "@/lib/folders";
 import {
+  downloadItemAudio,
   formatItemDuration,
   formatItemStatus,
   formatItemUploadedAt,
@@ -51,6 +54,7 @@ import {
   itemQueryKey,
   listProjectItems,
   projectItemsQueryKey,
+  type Item,
   type ItemStatus,
 } from "@/lib/items";
 import { sortByNameAlphabetically } from "@/lib/naming";
@@ -81,6 +85,13 @@ export function ProjectWorkspacePage() {
   const [isCreateFolderOpen, setIsCreateFolderOpen] = useState(false);
   const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [renamingFolder, setRenamingFolder] = useState<Folder | null>(null);
+  const [renamingItem, setRenamingItem] = useState<Item | null>(null);
+  const [downloadingItemId, setDownloadingItemId] = useState<string | null>(
+    null,
+  );
+  const [downloadErrorMessage, setDownloadErrorMessage] = useState<
+    string | null
+  >(null);
   const [movingFolder, setMovingFolder] = useState<Folder | null>(null);
   const [deletingFolder, setDeletingFolder] = useState<Folder | null>(null);
   const [deleteErrorMessage, setDeleteErrorMessage] = useState<string | null>(
@@ -137,6 +148,22 @@ export function ProjectWorkspacePage() {
     setDeleteErrorMessage(null);
     deleteFolderMutation.reset();
     setDeletingFolder(target);
+  }
+
+  async function handleDownloadItemAudio(item: Item) {
+    setDownloadErrorMessage(null);
+    setDownloadingItemId(item.id);
+    try {
+      await downloadItemAudio(item);
+    } catch (error) {
+      setDownloadErrorMessage(
+        error instanceof Error
+          ? error.message
+          : "Failed to download Audio Source.",
+      );
+    } finally {
+      setDownloadingItemId((current) => (current === item.id ? null : current));
+    }
   }
 
   const projectQuery = useQuery({
@@ -437,6 +464,14 @@ export function ProjectWorkspacePage() {
         >
           Items
         </h2>
+        {downloadErrorMessage ? (
+          <div
+            role="alert"
+            className="border-destructive/50 bg-destructive/5 text-destructive rounded-lg border p-4 text-sm"
+          >
+            {downloadErrorMessage}
+          </div>
+        ) : null}
         {itemsQuery.isLoading ? (
           <p className="text-muted-foreground text-sm">Loading Items...</p>
         ) : itemsQuery.isError ? (
@@ -468,6 +503,7 @@ export function ProjectWorkspacePage() {
                   <TableHead>Uploaded</TableHead>
                   <TableHead>Duration</TableHead>
                   <TableHead>Status</TableHead>
+                  <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -492,6 +528,35 @@ export function ProjectWorkspacePage() {
                       <Badge variant={itemStatusBadgeVariant(item.status)}>
                         {formatItemStatus(item)}
                       </Badge>
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <div className="flex items-center justify-end gap-1">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-8 shrink-0"
+                          aria-label={`Download Audio for ${item.name}`}
+                          title="Download Audio"
+                          disabled={downloadingItemId === item.id}
+                          onClick={() => {
+                            void handleDownloadItemAudio(item);
+                          }}
+                        >
+                          <Download className="size-3.5" aria-hidden="true" />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-8 shrink-0"
+                          aria-label={`Rename ${item.name}`}
+                          title="Rename"
+                          onClick={() => setRenamingItem(item)}
+                        >
+                          <Pencil className="size-3.5" aria-hidden="true" />
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}
@@ -522,6 +587,17 @@ export function ProjectWorkspacePage() {
         onOpenChange={(open) => {
           if (!open) {
             setRenamingFolder(null);
+          }
+        }}
+      />
+
+      <RenameItemDialog
+        projectId={project.id}
+        item={renamingItem}
+        open={renamingItem !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setRenamingItem(null);
           }
         }}
       />

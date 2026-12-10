@@ -133,7 +133,13 @@ describe("ProjectWorkspacePage Items list", () => {
     const headers = within(table)
       .getAllByRole("columnheader")
       .map((header) => header.textContent?.trim());
-    expect(headers).toEqual(["Name", "Uploaded", "Duration", "Status"]);
+    expect(headers).toEqual([
+      "Name",
+      "Uploaded",
+      "Duration",
+      "Status",
+      "Actions",
+    ]);
 
     const rows = within(table).getAllByRole("row").slice(1);
     expect(rows).toHaveLength(2);
