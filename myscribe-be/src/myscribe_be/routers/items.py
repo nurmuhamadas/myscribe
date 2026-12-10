@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi.responses import FileResponse
 from psycopg.errors import UniqueViolation
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -12,14 +13,15 @@ from myscribe_be.db import get_db
 from myscribe_be.media import MediaValidationError, store_validated_audio_source
 from myscribe_be.models.folder import Folder
 from myscribe_be.models.item import Item
-from myscribe_be.routers._common import get_project_or_404
-from myscribe_be.schemas.item import ItemLanguage, ItemRead
+from myscribe_be.routers._common import commit_or_409, get_item_or_404, get_project_or_404
+from myscribe_be.schemas.item import ItemLanguage, ItemRead, ItemUpdate
 
 router = APIRouter(prefix="/api", tags=["items"])
 
 MAX_ITEM_NAME_LENGTH = 255
 DEFAULT_ITEM_NAME = "Untitled"
 MAX_NAME_COLLISION_RETRIES = 5
+DUPLICATE_ITEM_NAME_DETAIL = "An Item with this name already exists in this location."
 
 
 def derive_base_item_name(filename: str | None) -> str:
@@ -167,4 +169,44 @@ async def upload_item(
     raise HTTPException(
         status_code=status.HTTP_409_CONFLICT,
         detail="Could not allocate a unique Item name.",
+    )
+
+
+@router.patch("/items/{item_id}", response_model=ItemRead)
+async def update_item(
+    item_id: uuid.UUID,
+    payload: ItemUpdate,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> ItemRead:
+    item = await get_item_or_404(db, item_id)
+
+    if "name" in payload.model_fields_set and payload.name is not None:
+        item.name = payload.name
+
+    await commit_or_409(db, DUPLICATE_ITEM_NAME_DETAIL)
+    await db.refresh(item)
+    return ItemRead.model_validate(item)
+
+
+@router.get("/items/{item_id}/audio")
+async def download_item_audio(
+    item_id: uuid.UUID,
+    request: Request,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> FileResponse:
+    item = await get_item_or_404(db, item_id)
+    media_storage_dir: Path = request.app.state.settings.media_storage_dir
+    file_path = media_storage_dir / item.audio_storage_path
+    if not file_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Audio Source file not found.",
+        )
+
+    download_filename = f"{item.name}{item.audio_original_extension}"
+    return FileResponse(
+        path=file_path,
+        media_type=item.audio_content_type or "application/octet-stream",
+        filename=download_filename,
+        content_disposition_type="attachment",
     )

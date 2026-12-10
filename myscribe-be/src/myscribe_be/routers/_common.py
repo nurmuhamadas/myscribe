@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from myscribe_be.models.folder import Folder
+from myscribe_be.models.item import Item
 from myscribe_be.models.project import Project
 from myscribe_be.schemas.folder import FolderBreadcrumb
 
@@ -43,6 +44,16 @@ async def get_folder_or_404(db: AsyncSession, folder_id: uuid.UUID) -> Folder:
             detail="Folder not found.",
         )
     return folder
+
+
+async def get_item_or_404(db: AsyncSession, item_id: uuid.UUID) -> Item:
+    item = await db.get(Item, item_id)
+    if item is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Item not found.",
+        )
+    return item
 
 
 async def get_folder_breadcrumbs(

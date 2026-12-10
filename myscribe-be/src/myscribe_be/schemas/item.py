@@ -2,10 +2,30 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 ItemLanguage = Literal["id", "en"]
 ItemStatus = Literal["queued", "transcribing", "completed", "failed"]
+
+
+def _validate_item_name(value: str) -> str:
+    trimmed = value.strip()
+    if not trimmed:
+        raise ValueError("Item name must not be empty.")
+    if len(trimmed) > 255:
+        raise ValueError("Item name must be at most 255 characters.")
+    return trimmed
+
+
+class ItemUpdate(BaseModel):
+    name: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("Item name must not be empty.")
+        return _validate_item_name(value)
 
 
 class ItemRead(BaseModel):

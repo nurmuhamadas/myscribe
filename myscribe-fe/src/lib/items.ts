@@ -1,4 +1,4 @@
-import { requestJson } from "@/lib/api";
+import { requestBlob, requestJson, triggerBlobDownload } from "@/lib/api";
 
 export type ItemLanguage = "id" | "en";
 export type ItemStatus = "queued" | "transcribing" | "completed" | "failed";
@@ -22,6 +22,10 @@ export interface UploadItemInput {
   file: File;
   language: ItemLanguage;
   folderId?: string | null;
+}
+
+export interface UpdateItemInput {
+  name: string;
 }
 
 export const ACCEPTED_AUDIO_EXTENSIONS = [
@@ -121,4 +125,26 @@ export function uploadItem(
     body: formData,
     fallbackError: "Failed to upload Audio Source.",
   });
+}
+
+export function updateItem(
+  itemId: string,
+  input: UpdateItemInput,
+): Promise<Item> {
+  return requestJson<Item>(`/api/items/${itemId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+    fallbackError: "Failed to rename Item.",
+  });
+}
+
+export async function downloadItemAudio(
+  item: Pick<Item, "id" | "name" | "audio_original_extension">,
+): Promise<void> {
+  const { blob, filename } = await requestBlob(`/api/items/${item.id}/audio`, {
+    fallbackError: "Failed to download Audio Source.",
+  });
+  const fallbackFilename = `${item.name}${item.audio_original_extension}`;
+  triggerBlobDownload(blob, filename ?? fallbackFilename);
 }
