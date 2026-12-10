@@ -4,7 +4,7 @@ Judgement-call conventions for code review across MyScribe. Tool-enforced checks
 
 ## Domain Language
 
-- Follow [GLOSSARY.md](GLOSSARY.md) across database tables, API routes, schemas, UI copy, component names, and tests. Use **Project**, **Folder**, and **Item**; avoid listed synonyms such as "workspace", "directory", or "file".
+- Follow [GLOSSARY.md](GLOSSARY.md) across database tables, API routes, schemas, UI copy, component names, and tests.
 
 ## Backend (`myscribe-be/`)
 
