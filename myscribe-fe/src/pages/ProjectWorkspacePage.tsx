@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   ChevronRight,
@@ -7,11 +7,13 @@ import {
   FolderInput,
   Pencil,
   Plus,
+  Trash2,
 } from "lucide-react";
 import { Fragment, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 
 import { CreateFolderDialog } from "@/components/CreateFolderDialog";
+import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
 import { EditProjectDialog } from "@/components/EditProjectDialog";
 import { FolderTree } from "@/components/FolderTree";
 import { MoveFolderDialog } from "@/components/MoveFolderDialog";
@@ -19,6 +21,7 @@ import { RenameFolderDialog } from "@/components/RenameFolderDialog";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/api";
 import {
+  deleteFolder,
   folderQueryKey,
   getFolder,
   listProjectFolders,
@@ -26,17 +29,73 @@ import {
   sortFoldersAlphabetically,
   type Folder,
 } from "@/lib/folders";
-import { getProject, projectQueryKey } from "@/lib/projects";
+import { getProject, projectQueryKey, projectsQueryKey } from "@/lib/projects";
 
 export function ProjectWorkspacePage() {
   const { projectId, folderId } = useParams<{
     projectId: string;
     folderId?: string;
   }>();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [isEditProjectOpen, setIsEditProjectOpen] = useState(false);
   const [isCreateFolderOpen, setIsCreateFolderOpen] = useState(false);
   const [renamingFolder, setRenamingFolder] = useState<Folder | null>(null);
   const [movingFolder, setMovingFolder] = useState<Folder | null>(null);
+  const [deletingFolder, setDeletingFolder] = useState<Folder | null>(null);
+  const [deleteErrorMessage, setDeleteErrorMessage] = useState<string | null>(
+    null,
+  );
+
+  const deleteFolderMutation = useMutation({
+    mutationFn: (target: Folder) => deleteFolder(target.id),
+    onSuccess: async (_data, deleted) => {
+      setDeletingFolder(null);
+      setDeleteErrorMessage(null);
+
+      if (deleted.id === folderId) {
+        const destination = deleted.parent_id
+          ? `/projects/${deleted.project_id}/folders/${deleted.parent_id}`
+          : `/projects/${deleted.project_id}`;
+        navigate(destination, { replace: true });
+      }
+
+      queryClient.removeQueries({ queryKey: folderQueryKey(deleted.id) });
+
+      const invalidations: Promise<unknown>[] = [
+        queryClient.invalidateQueries({
+          queryKey: projectFoldersQueryKey(deleted.project_id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: projectQueryKey(deleted.project_id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: projectsQueryKey,
+        }),
+      ];
+
+      if (deleted.parent_id) {
+        invalidations.push(
+          queryClient.invalidateQueries({
+            queryKey: folderQueryKey(deleted.parent_id),
+          }),
+        );
+      }
+
+      await Promise.all(invalidations);
+    },
+    onError: (error) => {
+      setDeleteErrorMessage(
+        error instanceof Error ? error.message : "Failed to delete Folder.",
+      );
+    },
+  });
+
+  function openDeleteDialog(target: Folder) {
+    setDeleteErrorMessage(null);
+    deleteFolderMutation.reset();
+    setDeletingFolder(target);
+  }
 
   const projectQuery = useQuery({
     queryKey: projectQueryKey(projectId ?? ""),
@@ -287,6 +346,16 @@ export function ProjectWorkspacePage() {
                   <FolderInput className="size-4" aria-hidden="true" />
                   Move to…
                 </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  aria-label={`Delete ${currentFolder.name}`}
+                  className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  onClick={() => openDeleteDialog(currentFolder)}
+                >
+                  <Trash2 className="size-4" aria-hidden="true" />
+                  Delete
+                </Button>
               </>
             ) : null}
             <Button type="button" onClick={() => setIsCreateFolderOpen(true)}>
@@ -363,6 +432,17 @@ export function ProjectWorkspacePage() {
                   >
                     <FolderInput className="size-3.5" aria-hidden="true" />
                   </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Delete ${folder.name}`}
+                    title="Delete"
+                    className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive size-8 shrink-0"
+                    onClick={() => openDeleteDialog(folder)}
+                  >
+                    <Trash2 className="size-3.5" aria-hidden="true" />
+                  </Button>
                 </li>
               ))}
             </ul>
@@ -423,6 +503,27 @@ export function ProjectWorkspacePage() {
         onOpenChange={(open) => {
           if (!open) {
             setMovingFolder(null);
+          }
+        }}
+      />
+
+      <DeleteConfirmDialog
+        open={deletingFolder !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDeletingFolder(null);
+            setDeleteErrorMessage(null);
+            deleteFolderMutation.reset();
+          }
+        }}
+        entityLabel="Folder"
+        targetName={deletingFolder?.name ?? ""}
+        isPending={deleteFolderMutation.isPending}
+        errorMessage={deleteErrorMessage}
+        onConfirm={() => {
+          if (deletingFolder) {
+            setDeleteErrorMessage(null);
+            deleteFolderMutation.mutate(deletingFolder);
           }
         }}
       />

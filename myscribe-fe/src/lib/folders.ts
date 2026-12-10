@@ -121,3 +121,15 @@ export async function updateFolder(
   }
   return (await response.json()) as Folder;
 }
+
+export async function deleteFolder(folderId: string): Promise<void> {
+  const response = await fetch(apiUrl(`/api/folders/${folderId}`), {
+    method: "DELETE",
+  });
+  if (!response.ok) {
+    throw new ApiError(
+      response.status,
+      await parseErrorMessage(response, "Failed to delete Folder."),
+    );
+  }
+}

@@ -1,7 +1,7 @@
 import uuid
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from psycopg.errors import UniqueViolation
 from sqlalchemy import func, literal, select
 from sqlalchemy.exc import IntegrityError
@@ -226,3 +226,19 @@ async def update_folder(
 
     await db.refresh(folder)
     return FolderRead.model_validate(folder)
+
+
+@router.delete("/folders/{folder_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_folder(
+    folder_id: uuid.UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> Response:
+    folder = await db.get(Folder, folder_id)
+    if folder is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Folder not found.",
+        )
+    await db.delete(folder)
+    await db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

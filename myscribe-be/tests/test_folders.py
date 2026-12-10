@@ -695,3 +695,80 @@ async def test_patch_folder_rejects_sibling_name_collisions_with_409(
     assert move_and_rename.status_code == 200
     assert move_and_rename.json()["parent_id"] == root_b["id"]
     assert move_and_rename.json()["name"] == "Notes Copy"
+
+
+@pytest.mark.integration
+async def test_delete_folder_returns_404_when_missing(
+    async_client: AsyncClient,
+) -> None:
+    response = await async_client.delete(f"/api/folders/{uuid.uuid4()}")
+    assert response.status_code == 404
+    assert "not found" in response.json()["detail"].lower()
+
+
+@pytest.mark.integration
+async def test_delete_folder_cascade_deletes_nested_subtree_and_updates_project_folder_count(
+    async_client: AsyncClient,
+) -> None:
+    project = await _create_project(async_client, "Cascade Folder Project")
+
+    root_a = (
+        await async_client.post(
+            f"/api/projects/{project['id']}/folders",
+            json={"name": "Root A"},
+        )
+    ).json()
+    root_b = (
+        await async_client.post(
+            f"/api/projects/{project['id']}/folders",
+            json={"name": "Root B"},
+        )
+    ).json()
+    child_a1 = (
+        await async_client.post(
+            f"/api/projects/{project['id']}/folders",
+            json={"name": "Child A1", "parent_id": root_a["id"]},
+        )
+    ).json()
+    child_a2 = (
+        await async_client.post(
+            f"/api/projects/{project['id']}/folders",
+            json={"name": "Child A2", "parent_id": root_a["id"]},
+        )
+    ).json()
+    grandchild = (
+        await async_client.post(
+            f"/api/projects/{project['id']}/folders",
+            json={"name": "Grandchild A1a", "parent_id": child_a1["id"]},
+        )
+    ).json()
+
+    initial_project = (await async_client.get(f"/api/projects/{project['id']}")).json()
+    assert initial_project["folder_count"] == 5
+
+    # Delete nested subtree rooted at Child A1 (deletes Child A1 + Grandchild A1a)
+    delete_nested = await async_client.delete(f"/api/folders/{child_a1['id']}")
+    assert delete_nested.status_code == 204
+    assert delete_nested.content == b""
+
+    assert (await async_client.get(f"/api/folders/{child_a1['id']}")).status_code == 404
+    assert (await async_client.get(f"/api/folders/{grandchild['id']}")).status_code == 404
+
+    root_a_detail = (await async_client.get(f"/api/folders/{root_a['id']}")).json()
+    assert [c["name"] for c in root_a_detail["folders"]] == ["Child A2"]
+
+    after_nested_project = (await async_client.get(f"/api/projects/{project['id']}")).json()
+    assert after_nested_project["folder_count"] == 3
+
+    # Delete root Folder Root A (deletes Root A + Child A2)
+    delete_root = await async_client.delete(f"/api/folders/{root_a['id']}")
+    assert delete_root.status_code == 204
+
+    assert (await async_client.get(f"/api/folders/{root_a['id']}")).status_code == 404
+    assert (await async_client.get(f"/api/folders/{child_a2['id']}")).status_code == 404
+
+    remaining_folders = (await async_client.get(f"/api/projects/{project['id']}/folders")).json()
+    assert [f["id"] for f in remaining_folders] == [root_b["id"]]
+
+    final_project = (await async_client.get(f"/api/projects/{project['id']}")).json()
+    assert final_project["folder_count"] == 1
