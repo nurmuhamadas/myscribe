@@ -18,8 +18,7 @@ import {
   updateFolder,
   type Folder,
 } from "@/lib/folders";
-
-const MAX_FOLDER_NAME_LENGTH = 255;
+import { validateName } from "@/lib/naming";
 
 interface RenameFolderDialogProps {
   projectId: string;
@@ -67,20 +66,14 @@ function RenameFolderForm({
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    const trimmedName = name.trim();
-    if (!trimmedName) {
-      setErrorMessage("Folder name is required.");
-      return;
-    }
-    if (trimmedName.length > MAX_FOLDER_NAME_LENGTH) {
-      setErrorMessage(
-        `Folder name must be at most ${MAX_FOLDER_NAME_LENGTH} characters.`,
-      );
+    const validation = validateName(name, "Folder");
+    if (!validation.ok) {
+      setErrorMessage(validation.error);
       return;
     }
 
     setErrorMessage(null);
-    renameMutation.mutate(trimmedName);
+    renameMutation.mutate(validation.value);
   }
 
   return (

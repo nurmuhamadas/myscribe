@@ -15,6 +15,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { sortByNameAlphabetically } from "@/lib/naming";
 import {
   deleteProject,
   listProjects,
@@ -22,16 +23,6 @@ import {
   projectsQueryKey,
   type Project,
 } from "@/lib/projects";
-
-function sortProjectsAlphabetically(projects: Project[]): Project[] {
-  return [...projects].sort((a, b) => {
-    const aName = a.name.toLowerCase();
-    const bName = b.name.toLowerCase();
-    if (aName < bName) return -1;
-    if (aName > bName) return 1;
-    return a.id.localeCompare(b.id);
-  });
-}
 
 function formatFolderCount(count: number): string {
   return count === 1 ? "1 Folder" : `${count} Folders`;
@@ -66,7 +57,7 @@ export function ProjectsPage() {
     },
   });
 
-  const projects = sortProjectsAlphabetically(projectsQuery.data ?? []);
+  const projects = sortByNameAlphabetically(projectsQuery.data ?? []);
 
   return (
     <main className="mx-auto flex min-h-screen max-w-5xl flex-col gap-8 px-6 py-12">

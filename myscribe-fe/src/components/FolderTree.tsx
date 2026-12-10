@@ -7,7 +7,7 @@ import {
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
 
-import { sortFoldersAlphabetically, type Folder } from "@/lib/folders";
+import { groupFoldersByParent, type Folder } from "@/lib/folders";
 import { cn } from "@/lib/utils";
 
 interface FolderTreeProps {
@@ -107,18 +107,10 @@ export function FolderTree({
   activeFolderId,
 }: FolderTreeProps) {
   const { childrenByParent, ancestorIds } = useMemo(() => {
-    const byParent = new Map<string | null, Folder[]>();
+    const byParent = groupFoldersByParent(folders);
     const byId = new Map<string, Folder>();
-
     for (const folder of folders) {
       byId.set(folder.id, folder);
-      const siblings = byParent.get(folder.parent_id) ?? [];
-      siblings.push(folder);
-      byParent.set(folder.parent_id, siblings);
-    }
-
-    for (const [parentKey, siblings] of byParent.entries()) {
-      byParent.set(parentKey, sortFoldersAlphabetically(siblings));
     }
 
     const ancestors: string[] = [];

@@ -21,15 +21,40 @@ import { RenameFolderDialog } from "@/components/RenameFolderDialog";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/api";
 import {
+  collectFolderSubtreeIds,
   deleteFolder,
   folderQueryKey,
+  foldersQueryKeyPrefix,
   getFolder,
   listProjectFolders,
   projectFoldersQueryKey,
-  sortFoldersAlphabetically,
   type Folder,
 } from "@/lib/folders";
+import { sortByNameAlphabetically } from "@/lib/naming";
 import { getProject, projectQueryKey, projectsQueryKey } from "@/lib/projects";
+
+function isNotFoundError(error: unknown): boolean {
+  return (
+    error instanceof ApiError && (error.status === 404 || error.status === 422)
+  );
+}
+
+interface WorkspaceNotFoundProps {
+  title: string;
+  description: string;
+}
+
+function WorkspaceNotFound({ title, description }: WorkspaceNotFoundProps) {
+  return (
+    <main className="mx-auto flex min-h-screen max-w-4xl flex-col items-start justify-center gap-4 px-6 py-16">
+      <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+      <p className="text-muted-foreground text-sm">{description}</p>
+      <Button asChild variant="outline">
+        <Link to="/">Back to Projects</Link>
+      </Button>
+    </main>
+  );
+}
 
 export function ProjectWorkspacePage() {
   const { projectId, folderId } = useParams<{
@@ -60,11 +85,23 @@ export function ProjectWorkspacePage() {
         navigate(destination, { replace: true });
       }
 
-      queryClient.removeQueries({ queryKey: folderQueryKey(deleted.id) });
+      const cachedFolders =
+        queryClient.getQueryData<Folder[]>(
+          projectFoldersQueryKey(deleted.project_id),
+        ) ?? [];
+      for (const removedId of collectFolderSubtreeIds(
+        cachedFolders,
+        deleted.id,
+      )) {
+        queryClient.removeQueries({ queryKey: folderQueryKey(removedId) });
+      }
 
-      const invalidations: Promise<unknown>[] = [
+      await Promise.all([
         queryClient.invalidateQueries({
           queryKey: projectFoldersQueryKey(deleted.project_id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: foldersQueryKeyPrefix,
         }),
         queryClient.invalidateQueries({
           queryKey: projectQueryKey(deleted.project_id),
@@ -72,17 +109,7 @@ export function ProjectWorkspacePage() {
         queryClient.invalidateQueries({
           queryKey: projectsQueryKey,
         }),
-      ];
-
-      if (deleted.parent_id) {
-        invalidations.push(
-          queryClient.invalidateQueries({
-            queryKey: folderQueryKey(deleted.parent_id),
-          }),
-        );
-      }
-
-      await Promise.all(invalidations);
+      ]);
     },
     onError: (error) => {
       setDeleteErrorMessage(
@@ -117,18 +144,10 @@ export function ProjectWorkspacePage() {
 
   if (!projectId) {
     return (
-      <main className="mx-auto flex min-h-screen max-w-4xl flex-col items-start justify-center gap-4 px-6 py-16">
-        <h1 className="text-2xl font-semibold tracking-tight">
-          Project not found
-        </h1>
-        <p className="text-muted-foreground text-sm">
-          The Project you are looking for does not exist or may have been
-          deleted.
-        </p>
-        <Button asChild variant="outline">
-          <Link to="/">Back to Projects</Link>
-        </Button>
-      </main>
+      <WorkspaceNotFound
+        title="Project not found"
+        description="The Project you are looking for does not exist or may have been deleted."
+      />
     );
   }
 
@@ -141,24 +160,12 @@ export function ProjectWorkspacePage() {
   }
 
   if (projectQuery.isError) {
-    const isNotFound =
-      projectQuery.error instanceof ApiError &&
-      projectQuery.error.status === 404;
-
-    if (isNotFound) {
+    if (isNotFoundError(projectQuery.error)) {
       return (
-        <main className="mx-auto flex min-h-screen max-w-4xl flex-col items-start justify-center gap-4 px-6 py-16">
-          <h1 className="text-2xl font-semibold tracking-tight">
-            Project not found
-          </h1>
-          <p className="text-muted-foreground text-sm">
-            The Project you are looking for does not exist or may have been
-            deleted.
-          </p>
-          <Button asChild variant="outline">
-            <Link to="/">Back to Projects</Link>
-          </Button>
-        </main>
+        <WorkspaceNotFound
+          title="Project not found"
+          description="The Project you are looking for does not exist or may have been deleted."
+        />
       );
     }
 
@@ -184,36 +191,26 @@ export function ProjectWorkspacePage() {
 
   const isFolderNotFound =
     Boolean(folderId) &&
-    ((folderDetailQuery.isError &&
-      folderDetailQuery.error instanceof ApiError &&
-      folderDetailQuery.error.status === 404) ||
+    ((folderDetailQuery.isError && isNotFoundError(folderDetailQuery.error)) ||
       (folderDetailQuery.isSuccess &&
         folderDetailQuery.data.project_id !== project.id));
 
   if (isFolderNotFound) {
     return (
-      <main className="mx-auto flex min-h-screen max-w-4xl flex-col items-start justify-center gap-4 px-6 py-16">
-        <h1 className="text-2xl font-semibold tracking-tight">
-          Folder not found
-        </h1>
-        <p className="text-muted-foreground text-sm">
-          The Folder you are looking for does not exist in this Project or may
-          have been deleted.
-        </p>
-        <Button asChild variant="outline">
-          <Link to="/">Back to Projects</Link>
-        </Button>
-      </main>
+      <WorkspaceNotFound
+        title="Folder not found"
+        description="The Folder you are looking for does not exist in this Project or may have been deleted."
+      />
     );
   }
 
   const allFolders = foldersQuery.data ?? [];
-  const rootFolders = sortFoldersAlphabetically(
+  const rootFolders = sortByNameAlphabetically(
     allFolders.filter((folder) => folder.parent_id === null),
   );
   const currentFolder = folderId ? folderDetailQuery.data : undefined;
   const displayedFolders = folderId
-    ? sortFoldersAlphabetically(currentFolder?.folders ?? [])
+    ? sortByNameAlphabetically(currentFolder?.folders ?? [])
     : rootFolders;
   const isFoldersLoading = folderId
     ? folderDetailQuery.isLoading
@@ -463,8 +460,9 @@ export function ProjectWorkspacePage() {
             />
             <p className="text-sm font-medium">No Items yet</p>
             <p className="text-muted-foreground max-w-md text-sm">
-              Audio sources and transcripts for this Project will appear here
-              once Items are supported.
+              {folderId
+                ? "Audio sources and transcripts for this Folder will appear here once Items are supported."
+                : "Audio sources and transcripts for this Project will appear here once Items are supported."}
             </p>
           </div>
         </section>

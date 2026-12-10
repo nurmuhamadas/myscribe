@@ -1,4 +1,5 @@
-import { ApiError, apiUrl, parseErrorMessage } from "@/lib/api";
+import { requestJson, requestVoid } from "@/lib/api";
+import { sortByNameAlphabetically } from "@/lib/naming";
 
 export interface Folder {
   id: string;
@@ -39,43 +40,58 @@ export function folderQueryKey(folderId: string) {
   return ["folders", folderId] as const;
 }
 
-export function sortFoldersAlphabetically(folders: Folder[]): Folder[] {
-  return [...folders].sort((a, b) => {
-    const aName = a.name.toLowerCase();
-    const bName = b.name.toLowerCase();
-    if (aName < bName) return -1;
-    if (aName > bName) return 1;
-    return a.id.localeCompare(b.id);
+export function groupFoldersByParent(
+  folders: Folder[],
+): Map<string | null, Folder[]> {
+  const byParent = new Map<string | null, Folder[]>();
+  for (const folder of folders) {
+    const siblings = byParent.get(folder.parent_id) ?? [];
+    siblings.push(folder);
+    byParent.set(folder.parent_id, siblings);
+  }
+  for (const [parentKey, siblings] of byParent.entries()) {
+    byParent.set(parentKey, sortByNameAlphabetically(siblings));
+  }
+  return byParent;
+}
+
+export function collectFolderSubtreeIds(
+  folders: Folder[],
+  rootFolderId: string,
+): Set<string> {
+  const childrenByParent = groupFoldersByParent(folders);
+  const subtreeIds = new Set<string>([rootFolderId]);
+  const queue: string[] = [rootFolderId];
+  while (queue.length > 0) {
+    const currentId = queue.shift();
+    if (!currentId) continue;
+    for (const child of childrenByParent.get(currentId) ?? []) {
+      if (!subtreeIds.has(child.id)) {
+        subtreeIds.add(child.id);
+        queue.push(child.id);
+      }
+    }
+  }
+  return subtreeIds;
+}
+
+export function listProjectFolders(projectId: string): Promise<Folder[]> {
+  return requestJson<Folder[]>(`/api/projects/${projectId}/folders`, {
+    fallbackError: "Failed to load Folders.",
   });
 }
 
-export async function listProjectFolders(projectId: string): Promise<Folder[]> {
-  const response = await fetch(apiUrl(`/api/projects/${projectId}/folders`));
-  if (!response.ok) {
-    throw new ApiError(
-      response.status,
-      await parseErrorMessage(response, "Failed to load Folders."),
-    );
-  }
-  return (await response.json()) as Folder[];
+export function getFolder(folderId: string): Promise<FolderDetail> {
+  return requestJson<FolderDetail>(`/api/folders/${folderId}`, {
+    fallbackError: "Failed to load Folder.",
+  });
 }
 
-export async function getFolder(folderId: string): Promise<FolderDetail> {
-  const response = await fetch(apiUrl(`/api/folders/${folderId}`));
-  if (!response.ok) {
-    throw new ApiError(
-      response.status,
-      await parseErrorMessage(response, "Failed to load Folder."),
-    );
-  }
-  return (await response.json()) as FolderDetail;
-}
-
-export async function createFolder(
+export function createFolder(
   projectId: string,
   input: CreateFolderInput,
 ): Promise<Folder> {
-  const response = await fetch(apiUrl(`/api/projects/${projectId}/folders`), {
+  return requestJson<Folder>(`/api/projects/${projectId}/folders`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -84,17 +100,11 @@ export async function createFolder(
       name: input.name,
       parent_id: input.parent_id ?? null,
     }),
+    fallbackError: "Failed to create Folder.",
   });
-  if (!response.ok) {
-    throw new ApiError(
-      response.status,
-      await parseErrorMessage(response, "Failed to create Folder."),
-    );
-  }
-  return (await response.json()) as Folder;
 }
 
-export async function updateFolder(
+export function updateFolder(
   folderId: string,
   input: UpdateFolderInput,
 ): Promise<Folder> {
@@ -106,30 +116,19 @@ export async function updateFolder(
     payload.parent_id = input.parent_id ?? null;
   }
 
-  const response = await fetch(apiUrl(`/api/folders/${folderId}`), {
+  return requestJson<Folder>(`/api/folders/${folderId}`, {
     method: "PATCH",
     headers: {
       "Content-Type": "application/json",
     },
     body: JSON.stringify(payload),
+    fallbackError: "Failed to update Folder.",
   });
-  if (!response.ok) {
-    throw new ApiError(
-      response.status,
-      await parseErrorMessage(response, "Failed to update Folder."),
-    );
-  }
-  return (await response.json()) as Folder;
 }
 
-export async function deleteFolder(folderId: string): Promise<void> {
-  const response = await fetch(apiUrl(`/api/folders/${folderId}`), {
+export function deleteFolder(folderId: string): Promise<void> {
+  return requestVoid(`/api/folders/${folderId}`, {
     method: "DELETE",
+    fallbackError: "Failed to delete Folder.",
   });
-  if (!response.ok) {
-    throw new ApiError(
-      response.status,
-      await parseErrorMessage(response, "Failed to delete Folder."),
-    );
-  }
 }

@@ -13,14 +13,13 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { validateName } from "@/lib/naming";
 import {
   projectQueryKey,
   projectsQueryKey,
   updateProject,
   type Project,
 } from "@/lib/projects";
-
-const MAX_PROJECT_NAME_LENGTH = 255;
 
 interface EditProjectDialogProps {
   project: Project | null;
@@ -61,22 +60,16 @@ function EditProjectForm({ project, onClose }: EditProjectFormProps) {
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    const trimmedName = name.trim();
-    if (!trimmedName) {
-      setErrorMessage("Project name is required.");
-      return;
-    }
-    if (trimmedName.length > MAX_PROJECT_NAME_LENGTH) {
-      setErrorMessage(
-        `Project name must be at most ${MAX_PROJECT_NAME_LENGTH} characters.`,
-      );
+    const validation = validateName(name, "Project");
+    if (!validation.ok) {
+      setErrorMessage(validation.error);
       return;
     }
 
     const trimmedDescription = description.trim();
     setErrorMessage(null);
     updateMutation.mutate({
-      name: trimmedName,
+      name: validation.value,
       description: trimmedDescription || null,
     });
   }

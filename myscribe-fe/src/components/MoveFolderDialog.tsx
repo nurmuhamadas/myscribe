@@ -12,9 +12,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
+  collectFolderSubtreeIds,
   foldersQueryKeyPrefix,
+  groupFoldersByParent,
   projectFoldersQueryKey,
-  sortFoldersAlphabetically,
   updateFolder,
   type Folder,
 } from "@/lib/folders";
@@ -49,29 +50,8 @@ function buildDestinationOptions(
   folders: Folder[],
   movingFolderId: string,
 ): FlattenedFolderOption[] {
-  const childrenByParent = new Map<string | null, Folder[]>();
-  for (const item of folders) {
-    const siblings = childrenByParent.get(item.parent_id) ?? [];
-    siblings.push(item);
-    childrenByParent.set(item.parent_id, siblings);
-  }
-  for (const [parentKey, siblings] of childrenByParent.entries()) {
-    childrenByParent.set(parentKey, sortFoldersAlphabetically(siblings));
-  }
-
-  const invalidIds = new Set<string>([movingFolderId]);
-  const queue: string[] = [movingFolderId];
-  while (queue.length > 0) {
-    const currentId = queue.shift();
-    if (!currentId) continue;
-    const children = childrenByParent.get(currentId) ?? [];
-    for (const child of children) {
-      if (!invalidIds.has(child.id)) {
-        invalidIds.add(child.id);
-        queue.push(child.id);
-      }
-    }
-  }
+  const childrenByParent = groupFoldersByParent(folders);
+  const invalidIds = collectFolderSubtreeIds(folders, movingFolderId);
 
   const options: FlattenedFolderOption[] = [];
   function visit(parentId: string | null, depth: number) {

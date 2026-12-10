@@ -17,9 +17,8 @@ import {
   folderQueryKey,
   projectFoldersQueryKey,
 } from "@/lib/folders";
+import { validateName } from "@/lib/naming";
 import { projectQueryKey, projectsQueryKey } from "@/lib/projects";
-
-const MAX_FOLDER_NAME_LENGTH = 255;
 
 interface CreateFolderDialogProps {
   projectId: string;
@@ -90,20 +89,14 @@ export function CreateFolderDialog({
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    const trimmedName = name.trim();
-    if (!trimmedName) {
-      setErrorMessage("Folder name is required.");
-      return;
-    }
-    if (trimmedName.length > MAX_FOLDER_NAME_LENGTH) {
-      setErrorMessage(
-        `Folder name must be at most ${MAX_FOLDER_NAME_LENGTH} characters.`,
-      );
+    const validation = validateName(name, "Folder");
+    if (!validation.ok) {
+      setErrorMessage(validation.error);
       return;
     }
 
     setErrorMessage(null);
-    createMutation.mutate(trimmedName);
+    createMutation.mutate(validation.value);
   }
 
   return (

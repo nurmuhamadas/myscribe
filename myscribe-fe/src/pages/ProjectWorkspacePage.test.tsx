@@ -4,7 +4,7 @@ import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { apiUrl } from "@/lib/api";
-import type { Folder } from "@/lib/folders";
+import { folderQueryKey, type Folder } from "@/lib/folders";
 import type { Project } from "@/lib/projects";
 import { renderApp } from "@/test/render";
 import { server } from "@/test/server";
@@ -111,6 +111,11 @@ describe("ProjectWorkspacePage", () => {
       within(main).getByRole("heading", { name: /^items$/i }),
     ).toBeInTheDocument();
     expect(within(main).getByText(/no items yet/i)).toBeInTheDocument();
+    expect(
+      within(main).getByText(
+        "Audio sources and transcripts for this Project will appear here once Items are supported.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("keeps Edit and Delete buttons on Project cards from navigating into the Project", async () => {
@@ -464,6 +469,11 @@ describe("ProjectWorkspacePage", () => {
       await within(main).findByRole("link", { name: "Raw Audio" }),
     ).toBeInTheDocument();
     expect(within(main).getByText(/no items yet/i)).toBeInTheDocument();
+    expect(
+      within(main).getByText(
+        "Audio sources and transcripts for this Folder will appear here once Items are supported.",
+      ),
+    ).toBeInTheDocument();
 
     const breadcrumbNav = within(main).getByRole("navigation", {
       name: /breadcrumb/i,
@@ -491,6 +501,11 @@ describe("ProjectWorkspacePage", () => {
     );
     expect(
       await within(main).findByRole("link", { name: "2026" }),
+    ).toBeInTheDocument();
+    expect(
+      within(main).getByText(
+        "Audio sources and transcripts for this Project will appear here once Items are supported.",
+      ),
     ).toBeInTheDocument();
   });
 
@@ -1782,5 +1797,193 @@ describe("ProjectWorkspacePage", () => {
       within(sidebar).getByRole("link", { name: /back to projects/i }),
     );
     expect(await screen.findByText("0 Folders")).toBeInTheDocument();
+  });
+
+  it("renders a clear not-found state with a link back to / for a non-UUID Project URL (422)", async () => {
+    server.use(
+      http.get(apiUrl("/api/projects/bad-id"), () =>
+        HttpResponse.json(
+          {
+            detail: [
+              {
+                type: "uuid_parsing",
+                loc: ["path", "project_id"],
+                msg: "Input should be a valid UUID",
+              },
+            ],
+          },
+          { status: 422 },
+        ),
+      ),
+      http.get(apiUrl("/api/projects"), () => HttpResponse.json([])),
+    );
+
+    renderApp({ initialEntries: ["/projects/bad-id"] });
+
+    expect(
+      await screen.findByRole("heading", { name: /project not found/i }),
+    ).toBeInTheDocument();
+
+    const backLink = screen.getByRole("link", { name: /back to projects/i });
+    expect(backLink).toHaveAttribute("href", "/");
+  });
+
+  it("renders a clear not-found state with a link back to / for a non-UUID Folder URL (422)", async () => {
+    const projectId = "00000000-0000-0000-0000-000000000001";
+    const project = makeProject({ id: projectId, name: "Valid Project" });
+
+    server.use(
+      http.get(apiUrl(`/api/projects/${projectId}`), () =>
+        HttpResponse.json(project),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/folders`), () =>
+        HttpResponse.json([]),
+      ),
+      http.get(apiUrl("/api/folders/bad-id"), () =>
+        HttpResponse.json(
+          {
+            detail: [
+              {
+                type: "uuid_parsing",
+                loc: ["path", "folder_id"],
+                msg: "Input should be a valid UUID",
+              },
+            ],
+          },
+          { status: 422 },
+        ),
+      ),
+      http.get(apiUrl("/api/projects"), () => HttpResponse.json([project])),
+    );
+
+    renderApp({ initialEntries: [`/projects/${projectId}/folders/bad-id`] });
+
+    expect(
+      await screen.findByRole("heading", { name: /folder not found/i }),
+    ).toBeInTheDocument();
+
+    const backLink = screen.getByRole("link", { name: /back to projects/i });
+    expect(backLink).toHaveAttribute("href", "/");
+  });
+
+  it("purges cached detail queries for a deleted Folder and all of its descendants", async () => {
+    const user = userEvent.setup();
+    const projectId = "00000000-0000-0000-0000-000000000001";
+    const parentId = "10000000-0000-0000-0000-000000000001";
+    const childId = "10000000-0000-0000-0000-000000000002";
+    const grandchildId = "10000000-0000-0000-0000-000000000003";
+
+    let folders: Folder[] = [
+      makeFolder({ id: parentId, project_id: projectId, name: "Parent" }),
+      makeFolder({
+        id: childId,
+        project_id: projectId,
+        parent_id: parentId,
+        name: "Child",
+      }),
+      makeFolder({
+        id: grandchildId,
+        project_id: projectId,
+        parent_id: childId,
+        name: "Grandchild",
+      }),
+    ];
+    let project = makeProject({
+      id: projectId,
+      name: "Archive",
+      folder_count: 3,
+    });
+
+    function buildDetail(id: string) {
+      const folder = folders.find((f) => f.id === id);
+      if (!folder) return null;
+      const breadcrumbs: Array<{ id: string; name: string }> = [];
+      let cursor: Folder | undefined = folder;
+      while (cursor) {
+        breadcrumbs.unshift({ id: cursor.id, name: cursor.name });
+        cursor = cursor.parent_id
+          ? folders.find((f) => f.id === cursor?.parent_id)
+          : undefined;
+      }
+      return {
+        ...folder,
+        breadcrumbs,
+        folders: folders.filter((f) => f.parent_id === id),
+      };
+    }
+
+    server.use(
+      http.get(apiUrl("/api/projects"), () => HttpResponse.json([project])),
+      http.get(apiUrl(`/api/projects/${projectId}`), () =>
+        HttpResponse.json(project),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/folders`), () =>
+        HttpResponse.json(folders),
+      ),
+      http.get(apiUrl("/api/folders/:folderId"), ({ params }) => {
+        const detail = buildDetail(String(params.folderId));
+        if (!detail) {
+          return HttpResponse.json(
+            { detail: "Folder not found." },
+            { status: 404 },
+          );
+        }
+        return HttpResponse.json(detail);
+      }),
+      http.delete(apiUrl(`/api/folders/${parentId}`), () => {
+        folders = [];
+        project = { ...project, folder_count: 0 };
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    const { queryClient } = renderApp({
+      initialEntries: [`/projects/${projectId}/folders/${parentId}`],
+    });
+
+    await screen.findByRole("complementary", { name: /project sidebar/i });
+    const main = screen.getByRole("main");
+
+    // Visit Child and Grandchild so their detail queries are cached
+    await user.click(await within(main).findByRole("link", { name: "Child" }));
+    await user.click(
+      await within(main).findByRole("link", { name: "Grandchild" }),
+    );
+    await waitFor(() => {
+      expect(queryClient.getQueryData(folderQueryKey(parentId))).toBeDefined();
+      expect(queryClient.getQueryData(folderQueryKey(childId))).toBeDefined();
+      expect(
+        queryClient.getQueryData(folderQueryKey(grandchildId)),
+      ).toBeDefined();
+    });
+
+    // Navigate back to Project root and delete Parent
+    const breadcrumbNav = within(main).getByRole("navigation", {
+      name: /breadcrumb/i,
+    });
+    await user.click(
+      within(breadcrumbNav).getByRole("link", { name: "Archive" }),
+    );
+
+    await user.click(
+      await within(main).findByRole("button", { name: /delete parent/i }),
+    );
+    const dialog = screen.getByRole("dialog", { name: /delete folder/i });
+    await user.click(
+      within(dialog).getByRole("button", { name: /delete folder/i }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /delete folder/i }),
+      ).not.toBeInTheDocument();
+    });
+
+    // Deleted Folder and all of its descendants must be purged from the detail cache
+    expect(queryClient.getQueryData(folderQueryKey(parentId))).toBeUndefined();
+    expect(queryClient.getQueryData(folderQueryKey(childId))).toBeUndefined();
+    expect(
+      queryClient.getQueryData(folderQueryKey(grandchildId)),
+    ).toBeUndefined();
   });
 });

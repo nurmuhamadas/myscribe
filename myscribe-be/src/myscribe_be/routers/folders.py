@@ -2,15 +2,13 @@ import uuid
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from psycopg.errors import UniqueViolation
 from sqlalchemy import func, literal, select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from myscribe_be.db import get_db
 from myscribe_be.models.folder import Folder
-from myscribe_be.models.project import Project
+from myscribe_be.routers._common import commit_or_409, get_project_or_404
 from myscribe_be.schemas.folder import (
     FolderBreadcrumb,
     FolderCreate,
@@ -21,15 +19,17 @@ from myscribe_be.schemas.folder import (
 
 router = APIRouter(prefix="/api", tags=["folders"])
 
+DUPLICATE_FOLDER_NAME_DETAIL = "A Folder with this name already exists in this location."
 
-async def _ensure_project_exists(db: AsyncSession, project_id: uuid.UUID) -> Project:
-    project = await db.get(Project, project_id)
-    if project is None:
+
+async def _get_folder_or_404(db: AsyncSession, folder_id: uuid.UUID) -> Folder:
+    folder = await db.get(Folder, folder_id)
+    if folder is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found.",
+            detail="Folder not found.",
         )
-    return project
+    return folder
 
 
 @router.get("/projects/{project_id}/folders", response_model=list[FolderRead])
@@ -39,7 +39,7 @@ async def list_project_folders(
     parent_id: Annotated[uuid.UUID | None, Query()] = None,
     scope: Annotated[Literal["all", "direct"], Query()] = "all",
 ) -> list[FolderRead]:
-    await _ensure_project_exists(db, project_id)
+    await get_project_or_404(db, project_id)
 
     stmt = select(Folder).where(Folder.project_id == project_id)
     if parent_id is not None:
@@ -63,7 +63,7 @@ async def create_folder(
     payload: FolderCreate,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> FolderRead:
-    await _ensure_project_exists(db, project_id)
+    await get_project_or_404(db, project_id)
 
     if payload.parent_id is not None:
         parent = await db.get(Folder, payload.parent_id)
@@ -84,16 +84,7 @@ async def create_folder(
         name=payload.name,
     )
     db.add(folder)
-    try:
-        await db.commit()
-    except IntegrityError as exc:
-        await db.rollback()
-        if isinstance(exc.orig, UniqueViolation):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="A Folder with this name already exists in this location.",
-            ) from exc
-        raise
+    await commit_or_409(db, DUPLICATE_FOLDER_NAME_DETAIL)
     await db.refresh(folder)
     return FolderRead.model_validate(folder)
 
@@ -103,12 +94,7 @@ async def get_folder(
     folder_id: uuid.UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> FolderDetail:
-    folder = await db.get(Folder, folder_id)
-    if folder is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Folder not found.",
-        )
+    folder = await _get_folder_or_404(db, folder_id)
 
     ancestors_cte = (
         select(
@@ -160,12 +146,7 @@ async def update_folder(
     payload: FolderUpdate,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> FolderRead:
-    folder = await db.get(Folder, folder_id)
-    if folder is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Folder not found.",
-        )
+    folder = await _get_folder_or_404(db, folder_id)
 
     if "parent_id" in payload.model_fields_set:
         target_parent_id = payload.parent_id
@@ -213,17 +194,7 @@ async def update_folder(
     if "name" in payload.model_fields_set and payload.name is not None:
         folder.name = payload.name
 
-    try:
-        await db.commit()
-    except IntegrityError as exc:
-        await db.rollback()
-        if isinstance(exc.orig, UniqueViolation):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="A Folder with this name already exists in this location.",
-            ) from exc
-        raise
-
+    await commit_or_409(db, DUPLICATE_FOLDER_NAME_DETAIL)
     await db.refresh(folder)
     return FolderRead.model_validate(folder)
 
@@ -233,12 +204,7 @@ async def delete_folder(
     folder_id: uuid.UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> Response:
-    folder = await db.get(Folder, folder_id)
-    if folder is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Folder not found.",
-        )
+    folder = await _get_folder_or_404(db, folder_id)
     await db.delete(folder)
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

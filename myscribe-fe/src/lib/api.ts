@@ -41,3 +41,37 @@ export async function parseErrorMessage(
   }
   return fallback;
 }
+
+export interface ApiRequestOptions extends RequestInit {
+  fallbackError?: string;
+}
+
+async function fetchApi(
+  path: string,
+  options: ApiRequestOptions = {},
+): Promise<Response> {
+  const { fallbackError = "Request failed.", ...init } = options;
+  const response = await fetch(apiUrl(path), init);
+  if (!response.ok) {
+    throw new ApiError(
+      response.status,
+      await parseErrorMessage(response, fallbackError),
+    );
+  }
+  return response;
+}
+
+export async function requestJson<T>(
+  path: string,
+  options?: ApiRequestOptions,
+): Promise<T> {
+  const response = await fetchApi(path, options);
+  return (await response.json()) as T;
+}
+
+export async function requestVoid(
+  path: string,
+  options?: ApiRequestOptions,
+): Promise<void> {
+  await fetchApi(path, options);
+}
