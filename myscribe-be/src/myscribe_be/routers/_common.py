@@ -1,6 +1,8 @@
 import uuid
+from collections.abc import Iterable
+from pathlib import Path
 
-from fastapi import HTTPException, status
+from fastapi import HTTPException, Request, status
 from psycopg.errors import UniqueViolation
 from sqlalchemy import literal, select
 from sqlalchemy.exc import IntegrityError
@@ -88,3 +90,20 @@ async def get_folder_breadcrumbs(
     )
     breadcrumbs_rows = (await db.execute(breadcrumbs_stmt)).all()
     return [FolderBreadcrumb(id=row.id, name=row.name) for row in breadcrumbs_rows]
+
+
+def cancel_worker_items(request: Request, item_ids: Iterable[uuid.UUID]) -> None:
+    ids = list(item_ids)
+    if not ids:
+        return
+    worker = getattr(request.app.state, "transcription_worker", None)
+    if worker is not None:
+        worker.cancel_items(ids)
+
+
+def delete_audio_source_files(request: Request, audio_storage_paths: Iterable[str]) -> None:
+    media_storage_dir: Path = request.app.state.settings.media_storage_dir
+    for relative_path in audio_storage_paths:
+        if not relative_path:
+            continue
+        (media_storage_dir / relative_path).unlink(missing_ok=True)

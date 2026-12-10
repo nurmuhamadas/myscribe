@@ -45,6 +45,7 @@ import {
   type Folder,
 } from "@/lib/folders";
 import {
+  deleteItem,
   downloadItemAudio,
   formatItemDuration,
   formatItemStatus,
@@ -97,6 +98,10 @@ export function ProjectWorkspacePage() {
   const [deleteErrorMessage, setDeleteErrorMessage] = useState<string | null>(
     null,
   );
+  const [deletingItem, setDeletingItem] = useState<Item | null>(null);
+  const [deleteItemErrorMessage, setDeleteItemErrorMessage] = useState<
+    string | null
+  >(null);
 
   const deleteFolderMutation = useMutation({
     mutationFn: (target: Folder) => deleteFolder(target.id),
@@ -148,6 +153,39 @@ export function ProjectWorkspacePage() {
     setDeleteErrorMessage(null);
     deleteFolderMutation.reset();
     setDeletingFolder(target);
+  }
+
+  const deleteItemMutation = useMutation({
+    mutationFn: (target: Item) => deleteItem(target.id),
+    onSuccess: async (_data, deleted) => {
+      setDeletingItem(null);
+      setDeleteItemErrorMessage(null);
+
+      queryClient.removeQueries({ queryKey: itemQueryKey(deleted.id) });
+
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: projectItemsQueryKey(deleted.project_id, deleted.folder_id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: projectQueryKey(deleted.project_id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: projectsQueryKey,
+        }),
+      ]);
+    },
+    onError: (error) => {
+      setDeleteItemErrorMessage(
+        error instanceof Error ? error.message : "Failed to delete Item.",
+      );
+    },
+  });
+
+  function openDeleteItemDialog(target: Item) {
+    setDeleteItemErrorMessage(null);
+    deleteItemMutation.reset();
+    setDeletingItem(target);
   }
 
   async function handleDownloadItemAudio(item: Item) {
@@ -556,6 +594,17 @@ export function ProjectWorkspacePage() {
                         >
                           <Pencil className="size-3.5" aria-hidden="true" />
                         </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          aria-label={`Delete ${item.name}`}
+                          title="Delete"
+                          className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive size-8 shrink-0"
+                          onClick={() => openDeleteItemDialog(item)}
+                        >
+                          <Trash2 className="size-3.5" aria-hidden="true" />
+                        </Button>
                       </div>
                     </TableCell>
                   </TableRow>
@@ -632,6 +681,28 @@ export function ProjectWorkspacePage() {
           if (deletingFolder) {
             setDeleteErrorMessage(null);
             deleteFolderMutation.mutate(deletingFolder);
+          }
+        }}
+      />
+
+      <DeleteConfirmDialog
+        open={deletingItem !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDeletingItem(null);
+            setDeleteItemErrorMessage(null);
+            deleteItemMutation.reset();
+          }
+        }}
+        entityLabel="Item"
+        targetName={deletingItem?.name ?? ""}
+        warningText="Its Audio Source and Transcript will be permanently deleted. This action cannot be undone."
+        isPending={deleteItemMutation.isPending}
+        errorMessage={deleteItemErrorMessage}
+        onConfirm={() => {
+          if (deletingItem) {
+            setDeleteItemErrorMessage(null);
+            deleteItemMutation.mutate(deletingItem);
           }
         }}
       />

@@ -1,4 +1,9 @@
-import { requestBlob, requestJson, triggerBlobDownload } from "@/lib/api";
+import {
+  requestBlob,
+  requestJson,
+  requestVoid,
+  triggerBlobDownload,
+} from "@/lib/api";
 
 export type ItemLanguage = "id" | "en";
 export type ItemStatus = "queued" | "transcribing" | "completed" | "failed";
@@ -148,6 +153,13 @@ export function updateItem(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
     fallbackError: "Failed to rename Item.",
+  });
+}
+
+export function deleteItem(itemId: string): Promise<void> {
+  return requestVoid(`/api/items/${itemId}`, {
+    method: "DELETE",
+    fallbackError: "Failed to delete Item.",
   });
 }
 

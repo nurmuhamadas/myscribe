@@ -4,8 +4,9 @@ import { http, HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
 
 import { apiUrl } from "@/lib/api";
-import type { Item } from "@/lib/items";
+import { itemQueryKey, type Item } from "@/lib/items";
 import type { Project } from "@/lib/projects";
+import { createQueryClient } from "@/lib/query-client";
 import { renderApp } from "@/test/render";
 import { server } from "@/test/server";
 
@@ -326,5 +327,152 @@ describe("ProjectWorkspacePage Item Download Audio and Rename actions", () => {
       URL.createObjectURL = originalCreateObjectURL;
       URL.revokeObjectURL = originalRevokeObjectURL;
     }
+  });
+});
+
+describe("ProjectWorkspacePage Item Delete action", () => {
+  it("opens a confirmation dialog displaying the Item name, shows inline errors on failure, deletes on confirm, and updates caches", async () => {
+    const user = userEvent.setup();
+    const projectId = "00000000-0000-0000-0000-000000000300";
+    const activeItemId = "20000000-0000-0000-0000-000000000301";
+    const completedItemId = "20000000-0000-0000-0000-000000000302";
+
+    let itemsStore: Item[] = [
+      makeItem({
+        id: activeItemId,
+        project_id: projectId,
+        name: "Active Interview",
+        status: "transcribing",
+        progress: 35,
+        created_at: "2026-04-04T10:00:00Z",
+      }),
+      makeItem({
+        id: completedItemId,
+        project_id: projectId,
+        name: "Finished Keynote",
+        status: "completed",
+        progress: 100,
+        created_at: "2026-04-03T10:00:00Z",
+      }),
+    ];
+
+    const getProjectState = (): Project =>
+      makeProject({
+        id: projectId,
+        name: "Interviews",
+        item_count: itemsStore.length,
+      });
+
+    let shouldFailNextDelete = true;
+    const deletedIds: string[] = [];
+
+    server.use(
+      http.get(apiUrl("/api/projects"), () =>
+        HttpResponse.json([getProjectState()]),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}`), () =>
+        HttpResponse.json(getProjectState()),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/folders`), () =>
+        HttpResponse.json([]),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/items`), () =>
+        HttpResponse.json(itemsStore),
+      ),
+      http.delete(apiUrl("/api/items/:itemId"), ({ params }) => {
+        const itemId = String(params.itemId);
+        if (shouldFailNextDelete) {
+          shouldFailNextDelete = false;
+          return HttpResponse.json(
+            { detail: "Failed to remove Audio Source from disk." },
+            { status: 500 },
+          );
+        }
+        deletedIds.push(itemId);
+        itemsStore = itemsStore.filter((item) => item.id !== itemId);
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    const queryClient = createQueryClient();
+    queryClient.setQueryData(itemQueryKey(activeItemId), {
+      id: activeItemId,
+      name: "Active Interview",
+    });
+
+    renderApp({
+      initialEntries: [`/projects/${projectId}`],
+      queryClient,
+    });
+
+    const table = await screen.findByRole("table", { name: /items/i });
+    const rows = within(table).getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(2);
+
+    // Every Item row exposes an enabled Delete action regardless of status
+    for (const row of rows) {
+      expect(
+        within(row).getByRole("button", { name: /delete/i }),
+      ).toBeEnabled();
+    }
+
+    // Open Delete confirmation dialog for Active Interview and cancel
+    await user.click(
+      within(rows[0]).getByRole("button", {
+        name: /delete active interview/i,
+      }),
+    );
+    const cancelDialog = await screen.findByRole("dialog", {
+      name: /delete item/i,
+    });
+    expect(cancelDialog).toHaveTextContent("Active Interview");
+    await user.click(
+      within(cancelDialog).getByRole("button", { name: /cancel/i }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(deletedIds).toHaveLength(0);
+
+    // Open Delete confirmation dialog again; first attempt fails -> inline error alert
+    await user.click(
+      within(rows[0]).getByRole("button", {
+        name: /delete active interview/i,
+      }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: /delete item/i });
+    await user.click(
+      within(dialog).getByRole("button", { name: /delete item/i }),
+    );
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      /failed to remove audio source from disk/i,
+    );
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    // Retry confirm -> succeeds, closes dialog, removes Item, purges item detail cache
+    await user.click(
+      within(dialog).getByRole("button", { name: /delete item/i }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(deletedIds).toEqual([activeItemId]);
+    await waitFor(() => {
+      expect(
+        within(table).queryByText("Active Interview"),
+      ).not.toBeInTheDocument();
+    });
+    expect(within(table).getByText("Finished Keynote")).toBeInTheDocument();
+    expect(
+      queryClient.getQueryData(itemQueryKey(activeItemId)),
+    ).toBeUndefined();
+
+    // Navigate back to ProjectsPage and confirm Project item_count decremented to 1 Item
+    await user.click(screen.getByRole("link", { name: /back to projects/i }));
+    const projectCard = (
+      await screen.findByRole("link", { name: /interviews/i })
+    ).closest("[data-slot='card']");
+    expect(projectCard).not.toBeNull();
+    expect(projectCard).toHaveTextContent("1 Item");
   });
 });
