@@ -10,3 +10,4 @@ class Settings(BaseSettings):
 
     app_name: str = "MyScribe API"
     cors_origins: list[str] = ["http://localhost:4321"]
+    database_url: str = "postgresql+psycopg://myscribe:myscribe@localhost:5432/myscribe"
