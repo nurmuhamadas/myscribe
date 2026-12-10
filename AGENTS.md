@@ -11,3 +11,7 @@ Default five-role triage label vocabulary (`needs-triage`, `needs-info`, `ready-
 ### Domain docs
 
 Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root, created lazily). See `docs/agents/domain.md`.
+
+### Frontend tooling
+
+Use `npx shadcn@latest` (instead of `pnpm dlx`) when adding shadcn/ui components in `myscribe-fe/`.
