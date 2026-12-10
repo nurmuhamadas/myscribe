@@ -432,3 +432,266 @@ async def test_get_folder_deeply_nested_breadcrumbs_and_direct_children_only(
         {"id": level4["id"], "name": "Raw"},
     ]
     assert l4_detail["folders"] == []
+
+
+@pytest.mark.integration
+async def test_patch_folder_renames_trims_allows_slashes_preserves_parent_and_validates(
+    async_client: AsyncClient,
+) -> None:
+    # Missing folder -> 404
+    missing_res = await async_client.patch(
+        f"/api/folders/{uuid.uuid4()}",
+        json={"name": "New Name"},
+    )
+    assert missing_res.status_code == 404
+    assert "not found" in missing_res.json()["detail"].lower()
+
+    project = await _create_project(async_client, "Rename Project")
+    parent = (
+        await async_client.post(
+            f"/api/projects/{project['id']}/folders",
+            json={"name": "Parent"},
+        )
+    ).json()
+    child = (
+        await async_client.post(
+            f"/api/projects/{project['id']}/folders",
+            json={"name": "Old Name", "parent_id": parent["id"]},
+        )
+    ).json()
+
+    # Rename trims whitespace, allows `/`, preserves parent_id when omitted
+    rename_res = await async_client.patch(
+        f"/api/folders/{child['id']}",
+        json={"name": "  2026/04 Updated  "},
+    )
+    assert rename_res.status_code == 200
+    renamed = rename_res.json()
+    assert renamed["id"] == child["id"]
+    assert renamed["project_id"] == project["id"]
+    assert renamed["parent_id"] == parent["id"]
+    assert renamed["name"] == "2026/04 Updated"
+
+    # Casing-only / no-op rename in place is allowed
+    casing_res = await async_client.patch(
+        f"/api/folders/{child['id']}",
+        json={"name": "2026/04 UPDATED"},
+    )
+    assert casing_res.status_code == 200
+    assert casing_res.json()["name"] == "2026/04 UPDATED"
+
+    # Invalid names (empty, whitespace-only, >255 chars, explicit null) -> 422
+    for invalid_name in ["", "   ", "x" * 256, None]:
+        bad_res = await async_client.patch(
+            f"/api/folders/{child['id']}",
+            json={"name": invalid_name},
+        )
+        assert bad_res.status_code == 422
+
+
+@pytest.mark.integration
+async def test_patch_folder_moves_subtree_to_another_folder_and_to_project_root(
+    async_client: AsyncClient,
+) -> None:
+    project = await _create_project(async_client, "Move Project")
+    folder_a = (
+        await async_client.post(
+            f"/api/projects/{project['id']}/folders",
+            json={"name": "Folder A"},
+        )
+    ).json()
+    folder_b = (
+        await async_client.post(
+            f"/api/projects/{project['id']}/folders",
+            json={"name": "Folder B"},
+        )
+    ).json()
+    child = (
+        await async_client.post(
+            f"/api/projects/{project['id']}/folders",
+            json={"name": "Child", "parent_id": folder_a["id"]},
+        )
+    ).json()
+    grandchild = (
+        await async_client.post(
+            f"/api/projects/{project['id']}/folders",
+            json={"name": "Grandchild", "parent_id": child["id"]},
+        )
+    ).json()
+
+    # Move Child (and its subtree) from Folder A into Folder B
+    move_res = await async_client.patch(
+        f"/api/folders/{child['id']}",
+        json={"parent_id": folder_b["id"]},
+    )
+    assert move_res.status_code == 200
+    assert move_res.json()["parent_id"] == folder_b["id"]
+    assert move_res.json()["name"] == "Child"
+
+    # Grandchild breadcrumbs now reflect Folder B -> Child -> Grandchild
+    gc_detail = (await async_client.get(f"/api/folders/{grandchild['id']}")).json()
+    assert gc_detail["breadcrumbs"] == [
+        {"id": folder_b["id"], "name": "Folder B"},
+        {"id": child["id"], "name": "Child"},
+        {"id": grandchild["id"], "name": "Grandchild"},
+    ]
+
+    # Move Child to Project root via explicit parent_id: null and rename at the same time
+    move_root_res = await async_client.patch(
+        f"/api/folders/{child['id']}",
+        json={"name": "Root Child", "parent_id": None},
+    )
+    assert move_root_res.status_code == 200
+    assert move_root_res.json()["parent_id"] is None
+    assert move_root_res.json()["name"] == "Root Child"
+
+    gc_detail_after = (await async_client.get(f"/api/folders/{grandchild['id']}")).json()
+    assert gc_detail_after["breadcrumbs"] == [
+        {"id": child["id"], "name": "Root Child"},
+        {"id": grandchild["id"], "name": "Grandchild"},
+    ]
+
+
+@pytest.mark.integration
+async def test_patch_folder_rejects_cycles_missing_parent_and_cross_project_parent(
+    async_client: AsyncClient,
+) -> None:
+    project_a = await _create_project(async_client, "Cycle Project A")
+    project_b = await _create_project(async_client, "Cycle Project B")
+
+    root = (
+        await async_client.post(
+            f"/api/projects/{project_a['id']}/folders",
+            json={"name": "Root"},
+        )
+    ).json()
+    child = (
+        await async_client.post(
+            f"/api/projects/{project_a['id']}/folders",
+            json={"name": "Child", "parent_id": root["id"]},
+        )
+    ).json()
+    grandchild = (
+        await async_client.post(
+            f"/api/projects/{project_a['id']}/folders",
+            json={"name": "Grandchild", "parent_id": child["id"]},
+        )
+    ).json()
+    other_project_folder = (
+        await async_client.post(
+            f"/api/projects/{project_b['id']}/folders",
+            json={"name": "Other Root"},
+        )
+    ).json()
+
+    # Moving into itself -> 400
+    self_res = await async_client.patch(
+        f"/api/folders/{root['id']}",
+        json={"parent_id": root["id"]},
+    )
+    assert self_res.status_code == 400
+    assert "descendant" in self_res.json()["detail"].lower()
+
+    # Moving into direct child -> 400
+    direct_cycle_res = await async_client.patch(
+        f"/api/folders/{root['id']}",
+        json={"parent_id": child["id"]},
+    )
+    assert direct_cycle_res.status_code == 400
+    assert "descendant" in direct_cycle_res.json()["detail"].lower()
+
+    # Moving into deep descendant -> 400
+    deep_cycle_res = await async_client.patch(
+        f"/api/folders/{root['id']}",
+        json={"parent_id": grandchild["id"]},
+    )
+    assert deep_cycle_res.status_code == 400
+    assert "descendant" in deep_cycle_res.json()["detail"].lower()
+
+    # Nonexistent target parent -> 404
+    missing_parent_res = await async_client.patch(
+        f"/api/folders/{child['id']}",
+        json={"parent_id": str(uuid.uuid4())},
+    )
+    assert missing_parent_res.status_code == 404
+    assert "not found" in missing_parent_res.json()["detail"].lower()
+
+    # Cross-project target parent -> 400
+    cross_project_res = await async_client.patch(
+        f"/api/folders/{child['id']}",
+        json={"parent_id": other_project_folder["id"]},
+    )
+    assert cross_project_res.status_code == 400
+    assert "same project" in cross_project_res.json()["detail"].lower()
+
+    # Verify original tree is untouched
+    gc_detail = (await async_client.get(f"/api/folders/{grandchild['id']}")).json()
+    assert [b["id"] for b in gc_detail["breadcrumbs"]] == [
+        root["id"],
+        child["id"],
+        grandchild["id"],
+    ]
+
+
+@pytest.mark.integration
+async def test_patch_folder_rejects_sibling_name_collisions_with_409(
+    async_client: AsyncClient,
+) -> None:
+    project = await _create_project(async_client, "Collision Project")
+    root_a = (
+        await async_client.post(
+            f"/api/projects/{project['id']}/folders",
+            json={"name": "Notes"},
+        )
+    ).json()
+    root_b = (
+        await async_client.post(
+            f"/api/projects/{project['id']}/folders",
+            json={"name": "Archive"},
+        )
+    ).json()
+    child_in_b = (
+        await async_client.post(
+            f"/api/projects/{project['id']}/folders",
+            json={"name": "notes", "parent_id": root_b["id"]},
+        )
+    ).json()
+    child_in_a = (
+        await async_client.post(
+            f"/api/projects/{project['id']}/folders",
+            json={"name": "NOTES", "parent_id": root_a["id"]},
+        )
+    ).json()
+
+    # Renaming root_b to collide with root_a (case-insensitive) -> 409
+    rename_conflict = await async_client.patch(
+        f"/api/folders/{root_b['id']}",
+        json={"name": "  notes  "},
+    )
+    assert rename_conflict.status_code == 409
+    assert "already exists" in rename_conflict.json()["detail"].lower()
+
+    # Moving child_in_b ("notes") to Project root where "Notes" exists -> 409
+    move_root_conflict = await async_client.patch(
+        f"/api/folders/{child_in_b['id']}",
+        json={"parent_id": None},
+    )
+    assert move_root_conflict.status_code == 409
+    assert "already exists" in move_root_conflict.json()["detail"].lower()
+
+    # Moving child_in_b ("notes") into root_a where "NOTES" exists -> 409
+    move_folder_conflict = await async_client.patch(
+        f"/api/folders/{child_in_b['id']}",
+        json={"parent_id": root_a["id"]},
+    )
+    assert move_folder_conflict.status_code == 409
+    assert "already exists" in move_folder_conflict.json()["detail"].lower()
+
+    # Moving child_in_a into root_b while renaming to a non-colliding name -> 200
+    move_and_rename = await async_client.patch(
+        f"/api/folders/{child_in_a['id']}",
+        json={"parent_id": root_b["id"], "name": "Notes Copy"},
+    )
+    assert move_and_rename.status_code == 200
+    assert move_and_rename.json()["parent_id"] == root_b["id"]
+    assert move_and_rename.json()["name"] == "Notes Copy"

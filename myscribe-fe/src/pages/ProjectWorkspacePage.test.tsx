@@ -870,4 +870,529 @@ describe("ProjectWorkspacePage", () => {
     const backLink = screen.getByRole("link", { name: /back to projects/i });
     expect(backLink).toHaveAttribute("href", "/");
   });
+
+  it("renames both the currently open Folder and a child Folder, updating sidebar, breadcrumbs, and main pane, and surfaces validation and 409 Conflict errors", async () => {
+    const user = userEvent.setup();
+    const projectId = "00000000-0000-0000-0000-000000000001";
+    const parentId = "10000000-0000-0000-0000-000000000001";
+    const childAId = "10000000-0000-0000-0000-000000000002";
+    const childBId = "10000000-0000-0000-0000-000000000003";
+
+    const project = makeProject({
+      id: projectId,
+      name: "Research",
+      folder_count: 3,
+    });
+    const folders: Folder[] = [
+      makeFolder({ id: parentId, project_id: projectId, name: "Interviews" }),
+      makeFolder({
+        id: childAId,
+        project_id: projectId,
+        parent_id: parentId,
+        name: "Drafts",
+      }),
+      makeFolder({
+        id: childBId,
+        project_id: projectId,
+        parent_id: parentId,
+        name: "Published",
+      }),
+    ];
+    const patchRequests: Array<{ id: string; body: Record<string, unknown> }> =
+      [];
+
+    function getFolderDetail(targetId: string) {
+      const target = folders.find((f) => f.id === targetId);
+      if (!target) return null;
+      const breadcrumbs = [];
+      let cursor: Folder | undefined = target;
+      while (cursor) {
+        breadcrumbs.unshift({ id: cursor.id, name: cursor.name });
+        cursor = cursor.parent_id
+          ? folders.find((f) => f.id === cursor?.parent_id)
+          : undefined;
+      }
+      return {
+        ...target,
+        breadcrumbs,
+        folders: folders.filter((f) => f.parent_id === targetId),
+      };
+    }
+
+    server.use(
+      http.get(apiUrl(`/api/projects/${projectId}`), () =>
+        HttpResponse.json(project),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/folders`), () =>
+        HttpResponse.json(folders),
+      ),
+      http.get(apiUrl("/api/folders/:folderId"), ({ params }) => {
+        const detail = getFolderDetail(String(params.folderId));
+        if (!detail) {
+          return HttpResponse.json(
+            { detail: "Folder not found." },
+            { status: 404 },
+          );
+        }
+        return HttpResponse.json(detail);
+      }),
+      http.patch(
+        apiUrl("/api/folders/:folderId"),
+        async ({ params, request }) => {
+          const targetId = String(params.folderId);
+          const body = (await request.json()) as Record<string, unknown>;
+          patchRequests.push({ id: targetId, body });
+
+          const target = folders.find((f) => f.id === targetId);
+          if (!target) {
+            return HttpResponse.json(
+              { detail: "Folder not found." },
+              { status: 404 },
+            );
+          }
+
+          const nextName =
+            typeof body.name === "string" ? body.name.trim() : target.name;
+          const nextParentId =
+            "parent_id" in body
+              ? (body.parent_id as string | null)
+              : target.parent_id;
+
+          const collision = folders.some(
+            (f) =>
+              f.id !== targetId &&
+              f.parent_id === nextParentId &&
+              f.name.toLowerCase() === nextName.toLowerCase(),
+          );
+          if (collision) {
+            return HttpResponse.json(
+              {
+                detail:
+                  "A Folder with this name already exists in this location.",
+              },
+              { status: 409 },
+            );
+          }
+
+          target.name = nextName;
+          target.parent_id = nextParentId;
+          return HttpResponse.json(target);
+        },
+      ),
+    );
+
+    renderApp({
+      initialEntries: [`/projects/${projectId}/folders/${parentId}`],
+    });
+
+    const sidebar = await screen.findByRole("complementary", {
+      name: /project sidebar/i,
+    });
+    const main = screen.getByRole("main");
+    await within(main).findByRole("link", { name: "Drafts" });
+
+    // 1. Rename currently open Folder ("Interviews") via header action
+    await user.click(within(main).getByRole("button", { name: /^rename$/i }));
+    const renameCurrentDialog = screen.getByRole("dialog", {
+      name: /rename folder/i,
+    });
+    const currentNameInput =
+      within(renameCurrentDialog).getByLabelText(/name/i);
+    expect(currentNameInput).toHaveValue("Interviews");
+
+    // Inline validation for empty/whitespace-only
+    await user.clear(currentNameInput);
+    await user.type(currentNameInput, "   ");
+    await user.click(
+      within(renameCurrentDialog).getByRole("button", {
+        name: /save changes/i,
+      }),
+    );
+    expect(within(renameCurrentDialog).getByRole("alert")).toHaveTextContent(
+      /folder name is required/i,
+    );
+
+    // Rename with `/` and whitespace
+    await user.clear(currentNameInput);
+    await user.type(currentNameInput, "  2026/04 Interviews  ");
+    await user.click(
+      within(renameCurrentDialog).getByRole("button", {
+        name: /save changes/i,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /rename folder/i }),
+      ).not.toBeInTheDocument();
+    });
+
+    // Omitted parent_id when only renaming
+    expect(patchRequests[0]).toEqual({
+      id: parentId,
+      body: { name: "2026/04 Interviews" },
+    });
+
+    // Breadcrumbs and sidebar tree update immediately
+    const breadcrumbNav = within(main).getByRole("navigation", {
+      name: /breadcrumb/i,
+    });
+    expect(
+      await within(breadcrumbNav).findByText("2026/04 Interviews"),
+    ).toBeInTheDocument();
+    expect(
+      await within(sidebar).findByRole("link", { name: "2026/04 Interviews" }),
+    ).toBeInTheDocument();
+
+    // 2. Rename child Folder ("Drafts") via card action, hitting 409 Conflict first
+    await user.click(
+      within(main).getByRole("button", { name: /rename drafts/i }),
+    );
+    const renameChildDialog = screen.getByRole("dialog", {
+      name: /rename folder/i,
+    });
+    const childNameInput = within(renameChildDialog).getByLabelText(/name/i);
+    await user.clear(childNameInput);
+    await user.type(childNameInput, "published");
+    await user.click(
+      within(renameChildDialog).getByRole("button", { name: /save changes/i }),
+    );
+
+    expect(
+      await within(renameChildDialog).findByRole("alert"),
+    ).toHaveTextContent(
+      "A Folder with this name already exists in this location.",
+    );
+    // Dialog stays open and existing child name is uncorrupted
+    expect(renameChildDialog).toBeInTheDocument();
+    expect(within(main).getByText("Drafts")).toBeInTheDocument();
+
+    // Now rename to a valid non-conflicting name
+    await user.clear(childNameInput);
+    await user.type(childNameInput, "Rough Drafts");
+    await user.click(
+      within(renameChildDialog).getByRole("button", { name: /save changes/i }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /rename folder/i }),
+      ).not.toBeInTheDocument();
+    });
+
+    expect(
+      await within(main).findByRole("link", { name: "Rough Drafts" }),
+    ).toBeInTheDocument();
+    expect(
+      within(main).queryByRole("link", { name: "Drafts" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("moves a Folder to another Folder and to Project root via Move to… dialog, disables self and descendants, and updates sidebar, breadcrumbs, and main pane", async () => {
+    const user = userEvent.setup();
+    const projectId = "00000000-0000-0000-0000-000000000001";
+    const alphaId = "10000000-0000-0000-0000-000000000001";
+    const betaId = "10000000-0000-0000-0000-000000000002";
+    const childId = "10000000-0000-0000-0000-000000000003";
+    const grandchildId = "10000000-0000-0000-0000-000000000004";
+
+    const project = makeProject({
+      id: projectId,
+      name: "Client Work",
+      folder_count: 4,
+    });
+    const folders: Folder[] = [
+      makeFolder({ id: alphaId, project_id: projectId, name: "Alpha" }),
+      makeFolder({ id: betaId, project_id: projectId, name: "Beta" }),
+      makeFolder({
+        id: childId,
+        project_id: projectId,
+        parent_id: alphaId,
+        name: "Sessions",
+      }),
+      makeFolder({
+        id: grandchildId,
+        project_id: projectId,
+        parent_id: childId,
+        name: "Raw",
+      }),
+    ];
+    const patchRequests: Array<{ id: string; body: Record<string, unknown> }> =
+      [];
+
+    function getFolderDetail(targetId: string) {
+      const target = folders.find((f) => f.id === targetId);
+      if (!target) return null;
+      const breadcrumbs = [];
+      let cursor: Folder | undefined = target;
+      while (cursor) {
+        breadcrumbs.unshift({ id: cursor.id, name: cursor.name });
+        cursor = cursor.parent_id
+          ? folders.find((f) => f.id === cursor?.parent_id)
+          : undefined;
+      }
+      return {
+        ...target,
+        breadcrumbs,
+        folders: folders.filter((f) => f.parent_id === targetId),
+      };
+    }
+
+    server.use(
+      http.get(apiUrl(`/api/projects/${projectId}`), () =>
+        HttpResponse.json(project),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/folders`), () =>
+        HttpResponse.json(folders),
+      ),
+      http.get(apiUrl("/api/folders/:folderId"), ({ params }) => {
+        const detail = getFolderDetail(String(params.folderId));
+        if (!detail) {
+          return HttpResponse.json(
+            { detail: "Folder not found." },
+            { status: 404 },
+          );
+        }
+        return HttpResponse.json(detail);
+      }),
+      http.patch(
+        apiUrl("/api/folders/:folderId"),
+        async ({ params, request }) => {
+          const targetId = String(params.folderId);
+          const body = (await request.json()) as Record<string, unknown>;
+          patchRequests.push({ id: targetId, body });
+
+          const target = folders.find((f) => f.id === targetId);
+          if (!target) {
+            return HttpResponse.json(
+              { detail: "Folder not found." },
+              { status: 404 },
+            );
+          }
+
+          if ("parent_id" in body) {
+            target.parent_id = body.parent_id as string | null;
+          }
+          if (typeof body.name === "string") {
+            target.name = body.name.trim();
+          }
+          return HttpResponse.json(target);
+        },
+      ),
+    );
+
+    renderApp({
+      initialEntries: [`/projects/${projectId}/folders/${alphaId}`],
+    });
+
+    await screen.findByRole("complementary", { name: /project sidebar/i });
+    const main = screen.getByRole("main");
+    await within(main).findByRole("link", { name: "Sessions" });
+
+    // 1. Open Move to… for child Folder "Sessions" (which has descendant "Raw")
+    await user.click(
+      within(main).getByRole("button", { name: /move sessions/i }),
+    );
+    const moveDialog = screen.getByRole("dialog", { name: /move folder/i });
+
+    // Self ("Sessions") and descendant ("Raw") are disabled; Project root, Alpha, Beta are enabled
+    expect(
+      within(moveDialog).getByRole("radio", { name: /client work/i }),
+    ).toBeEnabled();
+    expect(
+      within(moveDialog).getByRole("radio", { name: /^alpha/i }),
+    ).toBeEnabled();
+    expect(
+      within(moveDialog).getByRole("radio", { name: /^beta/i }),
+    ).toBeEnabled();
+    expect(
+      within(moveDialog).getByRole("radio", { name: /^sessions/i }),
+    ).toBeDisabled();
+    expect(
+      within(moveDialog).getByRole("radio", { name: /^raw/i }),
+    ).toBeDisabled();
+
+    // Move "Sessions" into "Beta"
+    await user.click(within(moveDialog).getByRole("radio", { name: /^beta/i }));
+    await user.click(
+      within(moveDialog).getByRole("button", { name: /move here/i }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /move folder/i }),
+      ).not.toBeInTheDocument();
+    });
+
+    expect(patchRequests[0]).toEqual({
+      id: childId,
+      body: { parent_id: betaId },
+    });
+
+    // "Sessions" is no longer a child of Alpha in the main pane
+    await waitFor(() => {
+      expect(
+        within(main).queryByRole("link", { name: "Sessions" }),
+      ).not.toBeInTheDocument();
+    });
+
+    // Navigate into Beta -> Sessions via sidebar/main pane
+    const sidebar = screen.getByRole("complementary", {
+      name: /project sidebar/i,
+    });
+    await user.click(within(sidebar).getByRole("link", { name: "Beta" }));
+    const sessionsLink = await within(main).findByRole("link", {
+      name: "Sessions",
+    });
+    await user.click(sessionsLink);
+
+    // Breadcrumbs show Client Work > Beta > Sessions
+    const breadcrumbNav = within(main).getByRole("navigation", {
+      name: /breadcrumb/i,
+    });
+    expect(
+      await within(breadcrumbNav).findByRole("link", { name: "Beta" }),
+    ).toBeInTheDocument();
+
+    // 2. Move currently open Folder ("Sessions") to Project root via header Move to… button
+    await user.click(within(main).getByRole("button", { name: /move to/i }));
+    const moveCurrentDialog = screen.getByRole("dialog", {
+      name: /move folder/i,
+    });
+    await user.click(
+      within(moveCurrentDialog).getByRole("radio", { name: /client work/i }),
+    );
+    await user.click(
+      within(moveCurrentDialog).getByRole("button", { name: /move here/i }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /move folder/i }),
+      ).not.toBeInTheDocument();
+    });
+
+    expect(patchRequests[1]).toEqual({
+      id: childId,
+      body: { parent_id: null },
+    });
+
+    // Breadcrumbs update immediately: Beta is no longer an ancestor
+    await waitFor(() => {
+      expect(
+        within(breadcrumbNav).queryByRole("link", { name: "Beta" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      within(breadcrumbNav).getByRole("link", { name: "Client Work" }),
+    ).toBeInTheDocument();
+  });
+
+  it("displays 409 Conflict and cycle errors in Move to… dialog without corrupting UI state", async () => {
+    const user = userEvent.setup();
+    const projectId = "00000000-0000-0000-0000-000000000001";
+    const alphaId = "10000000-0000-0000-0000-000000000001";
+    const betaId = "10000000-0000-0000-0000-000000000002";
+    const notesInAlphaId = "10000000-0000-0000-0000-000000000003";
+    const notesInBetaId = "10000000-0000-0000-0000-000000000004";
+
+    const project = makeProject({
+      id: projectId,
+      name: "Podcast",
+      folder_count: 4,
+    });
+    const folders: Folder[] = [
+      makeFolder({ id: alphaId, project_id: projectId, name: "Alpha" }),
+      makeFolder({ id: betaId, project_id: projectId, name: "Beta" }),
+      makeFolder({
+        id: notesInAlphaId,
+        project_id: projectId,
+        parent_id: alphaId,
+        name: "Notes",
+      }),
+      makeFolder({
+        id: notesInBetaId,
+        project_id: projectId,
+        parent_id: betaId,
+        name: "notes",
+      }),
+    ];
+
+    let returnCycleError = false;
+
+    server.use(
+      http.get(apiUrl(`/api/projects/${projectId}`), () =>
+        HttpResponse.json(project),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/folders`), () =>
+        HttpResponse.json(folders),
+      ),
+      http.get(apiUrl(`/api/folders/${alphaId}`), () =>
+        HttpResponse.json({
+          ...folders[0],
+          breadcrumbs: [{ id: alphaId, name: "Alpha" }],
+          folders: [folders[2]],
+        }),
+      ),
+      http.patch(apiUrl(`/api/folders/${notesInAlphaId}`), () => {
+        if (returnCycleError) {
+          return HttpResponse.json(
+            {
+              detail:
+                "Cannot move a Folder into itself or one of its descendants.",
+            },
+            { status: 400 },
+          );
+        }
+        return HttpResponse.json(
+          {
+            detail: "A Folder with this name already exists in this location.",
+          },
+          { status: 409 },
+        );
+      }),
+    );
+
+    renderApp({
+      initialEntries: [`/projects/${projectId}/folders/${alphaId}`],
+    });
+
+    await screen.findByRole("complementary", { name: /project sidebar/i });
+    const main = screen.getByRole("main");
+    await within(main).findByRole("link", { name: "Notes" });
+
+    // Open Move to… for "Notes" and try moving into "Beta" (where "notes" exists) -> 409
+    await user.click(within(main).getByRole("button", { name: /move notes/i }));
+    const moveDialog = screen.getByRole("dialog", { name: /move folder/i });
+    await user.click(within(moveDialog).getByRole("radio", { name: /^beta/i }));
+    await user.click(
+      within(moveDialog).getByRole("button", { name: /move here/i }),
+    );
+
+    expect(await within(moveDialog).findByRole("alert")).toHaveTextContent(
+      "A Folder with this name already exists in this location.",
+    );
+    expect(moveDialog).toBeInTheDocument();
+
+    // Simulate backend cycle error (400) -> displayed clearly in dialog
+    returnCycleError = true;
+    await user.click(
+      within(moveDialog).getByRole("radio", { name: /podcast/i }),
+    );
+    await user.click(
+      within(moveDialog).getByRole("button", { name: /move here/i }),
+    );
+
+    expect(await within(moveDialog).findByRole("alert")).toHaveTextContent(
+      "Cannot move a Folder into itself or one of its descendants.",
+    );
+
+    // Closing dialog leaves "Notes" intact under Alpha
+    await user.click(
+      within(moveDialog).getByRole("button", { name: /cancel/i }),
+    );
+    expect(
+      within(main).getByRole("link", { name: "Notes" }),
+    ).toBeInTheDocument();
+  });
 });

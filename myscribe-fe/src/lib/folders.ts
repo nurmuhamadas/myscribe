@@ -24,6 +24,13 @@ export interface CreateFolderInput {
   parent_id?: string | null;
 }
 
+export interface UpdateFolderInput {
+  name?: string;
+  parent_id?: string | null;
+}
+
+export const foldersQueryKeyPrefix = ["folders"] as const;
+
 export function projectFoldersQueryKey(projectId: string) {
   return ["projects", projectId, "folders"] as const;
 }
@@ -82,6 +89,34 @@ export async function createFolder(
     throw new ApiError(
       response.status,
       await parseErrorMessage(response, "Failed to create Folder."),
+    );
+  }
+  return (await response.json()) as Folder;
+}
+
+export async function updateFolder(
+  folderId: string,
+  input: UpdateFolderInput,
+): Promise<Folder> {
+  const payload: Record<string, string | null> = {};
+  if (input.name !== undefined) {
+    payload.name = input.name;
+  }
+  if ("parent_id" in input) {
+    payload.parent_id = input.parent_id ?? null;
+  }
+
+  const response = await fetch(apiUrl(`/api/folders/${folderId}`), {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    throw new ApiError(
+      response.status,
+      await parseErrorMessage(response, "Failed to update Folder."),
     );
   }
   return (await response.json()) as Folder;

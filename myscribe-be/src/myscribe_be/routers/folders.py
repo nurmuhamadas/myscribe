@@ -16,6 +16,7 @@ from myscribe_be.schemas.folder import (
     FolderCreate,
     FolderDetail,
     FolderRead,
+    FolderUpdate,
 )
 
 router = APIRouter(prefix="/api", tags=["folders"])
@@ -151,3 +152,77 @@ async def get_folder(
         breadcrumbs=breadcrumbs,
         folders=[FolderRead.model_validate(child) for child in children],
     )
+
+
+@router.patch("/folders/{folder_id}", response_model=FolderRead)
+async def update_folder(
+    folder_id: uuid.UUID,
+    payload: FolderUpdate,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> FolderRead:
+    folder = await db.get(Folder, folder_id)
+    if folder is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Folder not found.",
+        )
+
+    if "parent_id" in payload.model_fields_set:
+        target_parent_id = payload.parent_id
+        if target_parent_id is not None:
+            if target_parent_id == folder.id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Cannot move a Folder into itself or one of its descendants.",
+                )
+
+            target_parent = await db.get(Folder, target_parent_id)
+            if target_parent is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Parent Folder not found.",
+                )
+            if target_parent.project_id != folder.project_id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Parent Folder must belong to the same Project.",
+                )
+
+            ancestors_cte = (
+                select(Folder.id, Folder.parent_id)
+                .where(Folder.id == target_parent_id)
+                .cte(name="target_ancestors", recursive=True)
+            )
+            parent_alias = aliased(Folder)
+            ancestors_cte = ancestors_cte.union_all(
+                select(parent_alias.id, parent_alias.parent_id).join(
+                    ancestors_cte, parent_alias.id == ancestors_cte.c.parent_id
+                )
+            )
+            cycle_hit = await db.scalar(
+                select(ancestors_cte.c.id).where(ancestors_cte.c.id == folder.id).limit(1)
+            )
+            if cycle_hit is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Cannot move a Folder into itself or one of its descendants.",
+                )
+
+        folder.parent_id = target_parent_id
+
+    if "name" in payload.model_fields_set and payload.name is not None:
+        folder.name = payload.name
+
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        if isinstance(exc.orig, UniqueViolation):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A Folder with this name already exists in this location.",
+            ) from exc
+        raise
+
+    await db.refresh(folder)
+    return FolderRead.model_validate(folder)

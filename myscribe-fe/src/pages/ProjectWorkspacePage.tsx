@@ -4,6 +4,7 @@ import {
   ChevronRight,
   FileAudio,
   Folder as FolderIcon,
+  FolderInput,
   Pencil,
   Plus,
 } from "lucide-react";
@@ -13,6 +14,8 @@ import { Link, useParams } from "react-router";
 import { CreateFolderDialog } from "@/components/CreateFolderDialog";
 import { EditProjectDialog } from "@/components/EditProjectDialog";
 import { FolderTree } from "@/components/FolderTree";
+import { MoveFolderDialog } from "@/components/MoveFolderDialog";
+import { RenameFolderDialog } from "@/components/RenameFolderDialog";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/api";
 import {
@@ -21,6 +24,7 @@ import {
   listProjectFolders,
   projectFoldersQueryKey,
   sortFoldersAlphabetically,
+  type Folder,
 } from "@/lib/folders";
 import { getProject, projectQueryKey } from "@/lib/projects";
 
@@ -31,6 +35,8 @@ export function ProjectWorkspacePage() {
   }>();
   const [isEditProjectOpen, setIsEditProjectOpen] = useState(false);
   const [isCreateFolderOpen, setIsCreateFolderOpen] = useState(false);
+  const [renamingFolder, setRenamingFolder] = useState<Folder | null>(null);
+  const [movingFolder, setMovingFolder] = useState<Folder | null>(null);
 
   const projectQuery = useQuery({
     queryKey: projectQueryKey(projectId ?? ""),
@@ -262,10 +268,32 @@ export function ProjectWorkspacePage() {
               )}
             </ol>
           </nav>
-          <Button type="button" onClick={() => setIsCreateFolderOpen(true)}>
-            <Plus />
-            New Folder
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {folderId && currentFolder ? (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setRenamingFolder(currentFolder)}
+                >
+                  <Pencil className="size-4" aria-hidden="true" />
+                  Rename
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setMovingFolder(currentFolder)}
+                >
+                  <FolderInput className="size-4" aria-hidden="true" />
+                  Move to…
+                </Button>
+              </>
+            ) : null}
+            <Button type="button" onClick={() => setIsCreateFolderOpen(true)}>
+              <Plus />
+              New Folder
+            </Button>
+          </div>
         </header>
 
         <section aria-labelledby="folders-heading" className="space-y-4">
@@ -299,10 +327,13 @@ export function ProjectWorkspacePage() {
               className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3"
             >
               {displayedFolders.map((folder) => (
-                <li key={folder.id}>
+                <li
+                  key={folder.id}
+                  className="bg-card hover:bg-accent/40 flex items-center gap-1 rounded-lg border pr-1.5 transition-colors"
+                >
                   <Link
                     to={`/projects/${project.id}/folders/${folder.id}`}
-                    className="bg-card hover:bg-accent/40 flex items-center gap-3 rounded-lg border px-4 py-3 text-sm font-medium transition-colors"
+                    className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 text-sm font-medium"
                   >
                     <FolderIcon
                       className="text-muted-foreground size-4 shrink-0"
@@ -310,6 +341,28 @@ export function ProjectWorkspacePage() {
                     />
                     <span className="truncate">{folder.name}</span>
                   </Link>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-8 shrink-0"
+                    aria-label={`Rename ${folder.name}`}
+                    title="Rename"
+                    onClick={() => setRenamingFolder(folder)}
+                  >
+                    <Pencil className="size-3.5" aria-hidden="true" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-8 shrink-0"
+                    aria-label={`Move ${folder.name}`}
+                    title="Move to…"
+                    onClick={() => setMovingFolder(folder)}
+                  >
+                    <FolderInput className="size-3.5" aria-hidden="true" />
+                  </Button>
                 </li>
               ))}
             </ul>
@@ -348,6 +401,30 @@ export function ProjectWorkspacePage() {
         parentId={folderId ?? null}
         open={isCreateFolderOpen}
         onOpenChange={setIsCreateFolderOpen}
+      />
+
+      <RenameFolderDialog
+        projectId={project.id}
+        folder={renamingFolder}
+        open={renamingFolder !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setRenamingFolder(null);
+          }
+        }}
+      />
+
+      <MoveFolderDialog
+        projectId={project.id}
+        projectName={project.name}
+        folder={movingFolder}
+        folders={allFolders}
+        open={movingFolder !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setMovingFolder(null);
+          }
+        }}
       />
     </div>
   );

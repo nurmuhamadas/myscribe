@@ -23,6 +23,18 @@ class FolderCreate(BaseModel):
         return _validate_folder_name(value)
 
 
+class FolderUpdate(BaseModel):
+    name: str | None = None
+    parent_id: uuid.UUID | None = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("Folder name must not be empty.")
+        return _validate_folder_name(value)
+
+
 class FolderRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
