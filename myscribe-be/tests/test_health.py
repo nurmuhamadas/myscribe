@@ -15,6 +15,14 @@ def test_health_returns_ok() -> None:
     assert response.json() == {"status": "ok"}
 
 
+def test_default_cors_allows_vite_dev_origin() -> None:
+    client = TestClient(create_app(Settings(_env_file=None)))
+    response = client.get("/health", headers={"Origin": "http://localhost:5173"})
+
+    assert response.status_code == 200
+    assert response.headers.get("access-control-allow-origin") == "http://localhost:5173"
+
+
 @pytest.mark.integration
 async def test_health_ready_returns_ok(async_client: AsyncClient) -> None:
     response = await async_client.get("/health/ready")

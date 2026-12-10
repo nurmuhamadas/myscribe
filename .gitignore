@@ -11,10 +11,9 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 
-# Node / Astro
+# Node / Vite
 node_modules/
 dist/
-.astro/
 
 # OS / Editor
 .DS_Store

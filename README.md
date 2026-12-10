@@ -1,6 +1,6 @@
 # MyScribe
 
-Monorepo containing the FastAPI backend (`myscribe-be/`) and Astro frontend (`myscribe-fe/`).
+Monorepo containing the FastAPI backend (`myscribe-be/`) and React + Vite frontend (`myscribe-fe/`).
 
 ## Database (Postgres via Docker)
 
