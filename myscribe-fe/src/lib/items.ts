@@ -1,4 +1,9 @@
-import { requestBlob, requestJson, triggerBlobDownload } from "@/lib/api";
+import {
+  requestBlob,
+  requestJson,
+  requestVoid,
+  triggerBlobDownload,
+} from "@/lib/api";
 
 export type ItemLanguage = "id" | "en";
 export type ItemStatus = "queued" | "transcribing" | "completed" | "failed";
@@ -155,6 +160,13 @@ export function retryItem(itemId: string): Promise<Item> {
   return requestJson<Item>(`/api/items/${itemId}/retry`, {
     method: "POST",
     fallbackError: "Failed to retry Item.",
+  });
+}
+
+export function deleteItem(itemId: string): Promise<void> {
+  return requestVoid(`/api/items/${itemId}`, {
+    method: "DELETE",
+    fallbackError: "Failed to delete Item.",
   });
 }
 

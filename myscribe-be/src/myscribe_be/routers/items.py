@@ -2,7 +2,17 @@ import uuid
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 from fastapi.responses import FileResponse
 from psycopg.errors import UniqueViolation
 from sqlalchemy import delete, func, select
@@ -15,7 +25,9 @@ from myscribe_be.models.folder import Folder
 from myscribe_be.models.item import Item
 from myscribe_be.models.transcript_segment import TranscriptSegment
 from myscribe_be.routers._common import (
+    cancel_worker_items,
     commit_or_409,
+    delete_audio_source_files,
     get_folder_breadcrumbs,
     get_item_or_404,
     get_project_or_404,
@@ -274,3 +286,18 @@ async def retry_item(
         worker.enqueue(item.id)
 
     return ItemRead.model_validate(item)
+
+
+@router.delete("/items/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_item(
+    item_id: uuid.UUID,
+    request: Request,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> Response:
+    item = await get_item_or_404(db, item_id)
+    audio_path = item.audio_storage_path
+    await db.delete(item)
+    cancel_worker_items(request, [item.id])
+    await db.commit()
+    delete_audio_source_files(request, [audio_path])
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

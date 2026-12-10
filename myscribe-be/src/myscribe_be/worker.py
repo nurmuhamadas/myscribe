@@ -122,13 +122,19 @@ class TranscriptionWorker:
         ids = set(item_ids)
         if not ids:
             return
-        self._cancelled_ids.update(ids)
+        relevant = {
+            item_id
+            for item_id in ids
+            if item_id in self._queued_ids or item_id == self._active_item_id
+        }
+        self._cancelled_ids.update(relevant)
         if self._active_item_id in ids and self._active_cancel_event is not None:
             self._active_cancel_event.set()
 
     async def _run_loop(self) -> None:
         while not self._stopping:
             item_id = await self._queue.get()
+            self._active_item_id = item_id
             self._queued_ids.discard(item_id)
             try:
                 if item_id in self._cancelled_ids:
@@ -140,6 +146,9 @@ class TranscriptionWorker:
             except Exception:
                 logger.exception("Unexpected error in transcription worker loop for %s", item_id)
             finally:
+                self._active_item_id = None
+                self._active_cancel_event = None
+                self._cancelled_ids.discard(item_id)
                 self._queue.task_done()
 
     async def _update_progress(self, item_id: uuid.UUID, progress: int) -> None:
@@ -178,10 +187,10 @@ class TranscriptionWorker:
             duration_seconds = item.duration_seconds
 
         cancel_event = threading.Event()
-        self._active_item_id = item_id
         self._active_cancel_event = cancel_event
         if item_id in self._cancelled_ids or self._stopping:
             cancel_event.set()
+            return
 
         loop = asyncio.get_running_loop()
         pending_progress_tasks: set[asyncio.Task[None]] = set()

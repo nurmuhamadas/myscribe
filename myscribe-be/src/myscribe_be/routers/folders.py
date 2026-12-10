@@ -1,15 +1,18 @@
 import uuid
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from myscribe_be.db import get_db
 from myscribe_be.models.folder import Folder
+from myscribe_be.models.item import Item
 from myscribe_be.routers._common import (
+    cancel_worker_items,
     commit_or_409,
+    delete_audio_source_files,
     get_folder_breadcrumbs,
     get_folder_or_404,
     get_project_or_404,
@@ -173,9 +176,30 @@ async def update_folder(
 @router.delete("/folders/{folder_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_folder(
     folder_id: uuid.UUID,
+    request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> Response:
     folder = await get_folder_or_404(db, folder_id)
+
+    descendants_cte = (
+        select(Folder.id)
+        .where(Folder.id == folder.id)
+        .cte(name="folder_descendants", recursive=True)
+    )
+    child_alias = aliased(Folder)
+    descendants_cte = descendants_cte.union_all(
+        select(child_alias.id).join(descendants_cte, child_alias.parent_id == descendants_cte.c.id)
+    )
+    affected_items = (
+        await db.execute(
+            select(Item.id, Item.audio_storage_path).where(
+                Item.folder_id.in_(select(descendants_cte.c.id))
+            )
+        )
+    ).all()
+
     await db.delete(folder)
+    cancel_worker_items(request, [row.id for row in affected_items])
     await db.commit()
+    delete_audio_source_files(request, [row.audio_storage_path for row in affected_items])
     return Response(status_code=status.HTTP_204_NO_CONTENT)

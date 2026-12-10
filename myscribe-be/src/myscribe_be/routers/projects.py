@@ -1,7 +1,7 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -9,7 +9,12 @@ from myscribe_be.db import get_db
 from myscribe_be.models.folder import Folder
 from myscribe_be.models.item import Item
 from myscribe_be.models.project import Project
-from myscribe_be.routers._common import commit_or_409, get_project_or_404
+from myscribe_be.routers._common import (
+    cancel_worker_items,
+    commit_or_409,
+    delete_audio_source_files,
+    get_project_or_404,
+)
 from myscribe_be.schemas.project import ProjectCreate, ProjectRead, ProjectUpdate
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
@@ -129,9 +134,17 @@ async def update_project(
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_project(
     project_id: uuid.UUID,
+    request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> Response:
     project = await get_project_or_404(db, project_id)
+    affected_items = (
+        await db.execute(
+            select(Item.id, Item.audio_storage_path).where(Item.project_id == project.id)
+        )
+    ).all()
     await db.delete(project)
+    cancel_worker_items(request, [row.id for row in affected_items])
     await db.commit()
+    delete_audio_source_files(request, [row.audio_storage_path for row in affected_items])
     return Response(status_code=status.HTTP_204_NO_CONTENT)
