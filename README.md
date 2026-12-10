@@ -28,6 +28,13 @@ uv run alembic upgrade head
 uv run fastapi dev src/myscribe_be/main.py
 ```
 
+Create a new migration after changing SQLAlchemy models:
+
+```bash
+cd myscribe-be
+uv run alembic revision --autogenerate -m "describe change"
+```
+
 Run tests and linting:
 
 ```bash
