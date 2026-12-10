@@ -1,0 +1,63 @@
+import { ApiError, apiUrl, parseErrorMessage } from "@/lib/api";
+
+export interface Folder {
+  id: string;
+  project_id: string;
+  parent_id: string | null;
+  name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateFolderInput {
+  name: string;
+  parent_id?: string | null;
+}
+
+export function projectFoldersQueryKey(projectId: string) {
+  return ["projects", projectId, "folders"] as const;
+}
+
+export function sortFoldersAlphabetically(folders: Folder[]): Folder[] {
+  return [...folders].sort((a, b) => {
+    const aName = a.name.toLowerCase();
+    const bName = b.name.toLowerCase();
+    if (aName < bName) return -1;
+    if (aName > bName) return 1;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+export async function listProjectFolders(projectId: string): Promise<Folder[]> {
+  const response = await fetch(apiUrl(`/api/projects/${projectId}/folders`));
+  if (!response.ok) {
+    throw new ApiError(
+      response.status,
+      await parseErrorMessage(response, "Failed to load Folders."),
+    );
+  }
+  return (await response.json()) as Folder[];
+}
+
+export async function createFolder(
+  projectId: string,
+  input: CreateFolderInput,
+): Promise<Folder> {
+  const response = await fetch(apiUrl(`/api/projects/${projectId}/folders`), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      name: input.name,
+      parent_id: input.parent_id ?? null,
+    }),
+  });
+  if (!response.ok) {
+    throw new ApiError(
+      response.status,
+      await parseErrorMessage(response, "Failed to create Folder."),
+    );
+  }
+  return (await response.json()) as Folder;
+}

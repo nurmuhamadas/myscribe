@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Folder, FolderOpen, Pencil, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
+import { Link, useNavigate } from "react-router";
 
 import { CreateProjectDialog } from "@/components/CreateProjectDialog";
 import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
@@ -37,6 +38,7 @@ function formatFolderCount(count: number): string {
 }
 
 export function ProjectsPage() {
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [editingProject, setEditingProject] = useState<Project | null>(null);
@@ -100,7 +102,7 @@ export function ProjectsPage() {
               transcripts.
             </p>
           </div>
-          <Button type="button">
+          <Button type="button" onClick={() => setIsCreateDialogOpen(true)}>
             <Plus />
             New Project
           </Button>
@@ -111,11 +113,21 @@ export function ProjectsPage() {
           className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
         >
           {projects.map((project) => (
-            <Card key={project.id} className="justify-between">
+            <Card
+              key={project.id}
+              className="hover:border-foreground/25 cursor-pointer justify-between transition-colors"
+              onClick={() => navigate(`/projects/${project.id}`)}
+            >
               <CardHeader>
                 <CardTitle>
                   <h2 className="truncate text-lg font-semibold">
-                    {project.name}
+                    <Link
+                      to={`/projects/${project.id}`}
+                      onClick={(event) => event.stopPropagation()}
+                      className="outline-none hover:underline focus-visible:underline"
+                    >
+                      {project.name}
+                    </Link>
                   </h2>
                 </CardTitle>
                 {project.description ? (
@@ -130,13 +142,19 @@ export function ProjectsPage() {
                   <span>{formatFolderCount(project.folder_count)}</span>
                 </div>
               </CardContent>
-              <CardFooter className="justify-end gap-2">
+              <CardFooter
+                className="justify-end gap-2"
+                onClick={(event) => event.stopPropagation()}
+              >
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
                   aria-label={`Edit ${project.name}`}
-                  onClick={() => setEditingProject(project)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setEditingProject(project);
+                  }}
                 >
                   <Pencil className="size-3.5" aria-hidden="true" />
                   Edit
@@ -147,7 +165,8 @@ export function ProjectsPage() {
                   size="sm"
                   aria-label={`Delete ${project.name}`}
                   className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                  onClick={() => {
+                  onClick={(event) => {
+                    event.stopPropagation();
                     setDeleteErrorMessage(null);
                     deleteMutation.reset();
                     setDeletingProject(project);

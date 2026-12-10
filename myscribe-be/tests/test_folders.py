@@ -1,0 +1,318 @@
+import uuid
+
+import pytest
+from httpx import AsyncClient
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from myscribe_be.models.folder import Folder
+
+
+async def _create_project(async_client: AsyncClient, name: str) -> dict:
+    response = await async_client.post("/api/projects", json={"name": name})
+    assert response.status_code == 201
+    return response.json()
+
+
+@pytest.mark.integration
+async def test_list_project_folders_returns_empty_and_404_for_missing_project(
+    async_client: AsyncClient,
+) -> None:
+    project = await _create_project(async_client, "Podcast")
+
+    response = await async_client.get(f"/api/projects/{project['id']}/folders")
+    assert response.status_code == 200
+    assert response.json() == []
+
+    missing_response = await async_client.get(f"/api/projects/{uuid.uuid4()}/folders")
+    assert missing_response.status_code == 404
+    assert "not found" in missing_response.json()["detail"].lower()
+
+
+@pytest.mark.integration
+async def test_create_folder_trims_whitespace_allows_slashes_and_supports_nesting(
+    async_client: AsyncClient,
+) -> None:
+    project = await _create_project(async_client, "Research")
+
+    root_response = await async_client.post(
+        f"/api/projects/{project['id']}/folders",
+        json={"name": "  2026/04 Interviews  "},
+    )
+    assert root_response.status_code == 201
+    root_folder = root_response.json()
+    uuid.UUID(root_folder["id"])
+    assert root_folder["project_id"] == project["id"]
+    assert root_folder["parent_id"] is None
+    assert root_folder["name"] == "2026/04 Interviews"
+    assert root_folder["created_at"]
+    assert root_folder["updated_at"]
+
+    child_response = await async_client.post(
+        f"/api/projects/{project['id']}/folders",
+        json={"name": "  Follow-ups/Raw  ", "parent_id": root_folder["id"]},
+    )
+    assert child_response.status_code == 201
+    child_folder = child_response.json()
+    assert child_folder["project_id"] == project["id"]
+    assert child_folder["parent_id"] == root_folder["id"]
+    assert child_folder["name"] == "Follow-ups/Raw"
+
+    # Full project list
+    all_response = await async_client.get(f"/api/projects/{project['id']}/folders")
+    assert all_response.status_code == 200
+    assert [f["name"] for f in all_response.json()] == [
+        "2026/04 Interviews",
+        "Follow-ups/Raw",
+    ]
+
+    # Direct root children
+    direct_root = await async_client.get(
+        f"/api/projects/{project['id']}/folders",
+        params={"scope": "direct"},
+    )
+    assert direct_root.status_code == 200
+    assert [f["name"] for f in direct_root.json()] == ["2026/04 Interviews"]
+
+    # Direct children of a parent folder
+    direct_children = await async_client.get(
+        f"/api/projects/{project['id']}/folders",
+        params={"parent_id": root_folder["id"]},
+    )
+    assert direct_children.status_code == 200
+    assert [f["name"] for f in direct_children.json()] == ["Follow-ups/Raw"]
+
+
+@pytest.mark.integration
+async def test_list_project_folders_sorts_alphabetically_case_insensitively(
+    async_client: AsyncClient,
+) -> None:
+    project = await _create_project(async_client, "Sorting Project")
+    for name in ["zebra", "Alpha", "beta", "aardvark"]:
+        res = await async_client.post(
+            f"/api/projects/{project['id']}/folders",
+            json={"name": name},
+        )
+        assert res.status_code == 201
+
+    response = await async_client.get(f"/api/projects/{project['id']}/folders")
+    assert response.status_code == 200
+    assert [f["name"] for f in response.json()] == [
+        "aardvark",
+        "Alpha",
+        "beta",
+        "zebra",
+    ]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("invalid_name", ["", "   ", "\t\n ", "a" * 256])
+async def test_create_folder_rejects_invalid_name_with_422(
+    async_client: AsyncClient,
+    invalid_name: str,
+) -> None:
+    project = await _create_project(async_client, "Validation Project")
+
+    response = await async_client.post(
+        f"/api/projects/{project['id']}/folders",
+        json={"name": invalid_name},
+    )
+    assert response.status_code == 422
+
+
+@pytest.mark.integration
+async def test_create_folder_accepts_255_char_name(
+    async_client: AsyncClient,
+) -> None:
+    project = await _create_project(async_client, "Max Length Project")
+    max_name = "x" * 255
+
+    response = await async_client.post(
+        f"/api/projects/{project['id']}/folders",
+        json={"name": f"  {max_name}  "},
+    )
+    assert response.status_code == 201
+    assert response.json()["name"] == max_name
+
+
+@pytest.mark.integration
+async def test_create_folder_enforces_sibling_uniqueness_and_allows_reuse_across_branches(
+    async_client: AsyncClient,
+) -> None:
+    project_a = await _create_project(async_client, "Project A")
+    project_b = await _create_project(async_client, "Project B")
+
+    root_a = await async_client.post(
+        f"/api/projects/{project_a['id']}/folders",
+        json={"name": "Interviews"},
+    )
+    assert root_a.status_code == 201
+    root_a_id = root_a.json()["id"]
+
+    # Duplicate root sibling (case-insensitive + whitespace) -> 409
+    dup_root = await async_client.post(
+        f"/api/projects/{project_a['id']}/folders",
+        json={"name": "  interviews  "},
+    )
+    assert dup_root.status_code == 409
+    assert "already exists" in dup_root.json()["detail"].lower()
+
+    # Same name in different Project -> allowed
+    root_b = await async_client.post(
+        f"/api/projects/{project_b['id']}/folders",
+        json={"name": "Interviews"},
+    )
+    assert root_b.status_code == 201
+
+    # Same name under a child parent -> allowed
+    child = await async_client.post(
+        f"/api/projects/{project_a['id']}/folders",
+        json={"name": "Interviews", "parent_id": root_a_id},
+    )
+    assert child.status_code == 201
+
+    # Duplicate child sibling (case-insensitive) -> 409
+    dup_child = await async_client.post(
+        f"/api/projects/{project_a['id']}/folders",
+        json={"name": "INTERVIEWS", "parent_id": root_a_id},
+    )
+    assert dup_child.status_code == 409
+    assert "already exists" in dup_child.json()["detail"].lower()
+
+
+@pytest.mark.integration
+async def test_create_folder_rejects_missing_project_missing_parent_and_cross_project_parent(
+    async_client: AsyncClient,
+) -> None:
+    # Missing project -> 404
+    missing_proj = await async_client.post(
+        f"/api/projects/{uuid.uuid4()}/folders",
+        json={"name": "Notes"},
+    )
+    assert missing_proj.status_code == 404
+
+    project_a = await _create_project(async_client, "Project Alpha")
+    project_b = await _create_project(async_client, "Project Beta")
+
+    # Missing parent_id -> 404
+    missing_parent = await async_client.post(
+        f"/api/projects/{project_a['id']}/folders",
+        json={"name": "Child", "parent_id": str(uuid.uuid4())},
+    )
+    assert missing_parent.status_code == 404
+
+    # Cross-project parent_id -> 400
+    folder_in_a = await async_client.post(
+        f"/api/projects/{project_a['id']}/folders",
+        json={"name": "Alpha Root"},
+    )
+    assert folder_in_a.status_code == 201
+
+    cross_project = await async_client.post(
+        f"/api/projects/{project_b['id']}/folders",
+        json={"name": "Intruder", "parent_id": folder_in_a.json()["id"]},
+    )
+    assert cross_project.status_code in (400, 404, 422)
+
+
+@pytest.mark.integration
+async def test_db_composite_fk_prevents_cross_project_parenting(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    project_a = await _create_project(async_client, "DB Project A")
+    project_b = await _create_project(async_client, "DB Project B")
+
+    folder_a_res = await async_client.post(
+        f"/api/projects/{project_a['id']}/folders",
+        json={"name": "Parent In A"},
+    )
+    assert folder_a_res.status_code == 201
+    folder_a_id = uuid.UUID(folder_a_res.json()["id"])
+
+    invalid_folder = Folder(
+        project_id=uuid.UUID(project_b["id"]),
+        parent_id=folder_a_id,
+        name="Cross Project Child",
+    )
+    db_session.add(invalid_folder)
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+    await db_session.rollback()
+
+
+@pytest.mark.integration
+async def test_projects_endpoints_return_live_folder_count_across_all_depths(
+    async_client: AsyncClient,
+) -> None:
+    project_a = await _create_project(async_client, "Alpha Project")
+    project_b = await _create_project(async_client, "Beta Project")
+
+    root = await async_client.post(
+        f"/api/projects/{project_a['id']}/folders",
+        json={"name": "Root 1"},
+    )
+    assert root.status_code == 201
+    root_id = root.json()["id"]
+
+    child = await async_client.post(
+        f"/api/projects/{project_a['id']}/folders",
+        json={"name": "Child 1", "parent_id": root_id},
+    )
+    assert child.status_code == 201
+
+    grandchild = await async_client.post(
+        f"/api/projects/{project_a['id']}/folders",
+        json={"name": "Grandchild 1", "parent_id": child.json()["id"]},
+    )
+    assert grandchild.status_code == 201
+
+    # GET /api/projects
+    list_res = await async_client.get("/api/projects")
+    assert list_res.status_code == 200
+    by_name = {p["name"]: p["folder_count"] for p in list_res.json()}
+    assert by_name == {"Alpha Project": 3, "Beta Project": 0}
+
+    # GET /api/projects/{project_id}
+    get_a = await async_client.get(f"/api/projects/{project_a['id']}")
+    assert get_a.status_code == 200
+    assert get_a.json()["folder_count"] == 3
+
+    get_b = await async_client.get(f"/api/projects/{project_b['id']}")
+    assert get_b.status_code == 200
+    assert get_b.json()["folder_count"] == 0
+
+    # PATCH /api/projects/{project_id} also preserves live folder_count
+    patch_a = await async_client.patch(
+        f"/api/projects/{project_a['id']}",
+        json={"description": "Updated"},
+    )
+    assert patch_a.status_code == 200
+    assert patch_a.json()["folder_count"] == 3
+
+
+@pytest.mark.integration
+async def test_deleting_project_cascade_deletes_all_folders(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    project = await _create_project(async_client, "Cascade Project")
+    root = await async_client.post(
+        f"/api/projects/{project['id']}/folders",
+        json={"name": "Root"},
+    )
+    assert root.status_code == 201
+    child = await async_client.post(
+        f"/api/projects/{project['id']}/folders",
+        json={"name": "Child", "parent_id": root.json()["id"]},
+    )
+    assert child.status_code == 201
+
+    delete_res = await async_client.delete(f"/api/projects/{project['id']}")
+    assert delete_res.status_code == 204
+
+    remaining_count = await db_session.scalar(
+        select(func.count(Folder.id)).where(Folder.project_id == uuid.UUID(project["id"]))
+    )
+    assert remaining_count == 0

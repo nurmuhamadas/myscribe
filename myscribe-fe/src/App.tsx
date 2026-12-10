@@ -2,6 +2,7 @@ import { Link, Route, Routes } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { ProjectsPage } from "@/pages/ProjectsPage";
+import { ProjectWorkspacePage } from "@/pages/ProjectWorkspacePage";
 
 function NotFoundPage() {
   return (
@@ -18,6 +19,7 @@ export function App() {
   return (
     <Routes>
       <Route path="/" element={<ProjectsPage />} />
+      <Route path="/projects/:projectId" element={<ProjectWorkspacePage />} />
       <Route path="*" element={<NotFoundPage />} />
     </Routes>
   );

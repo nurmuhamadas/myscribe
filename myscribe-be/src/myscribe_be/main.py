@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from myscribe_be.config import Settings
 from myscribe_be.db import create_db_engine, create_session_factory, get_db
+from myscribe_be.routers.folders import router as folders_router
 from myscribe_be.routers.projects import router as projects_router
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"status": "ok"}
 
     app.include_router(projects_router)
+    app.include_router(folders_router)
 
     return app
 

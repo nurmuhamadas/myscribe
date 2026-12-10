@@ -1,4 +1,6 @@
-import { apiUrl } from "@/lib/api";
+import { ApiError, apiUrl, parseErrorMessage } from "@/lib/api";
+
+export { ApiError };
 
 export interface Project {
   id: string;
@@ -19,43 +21,10 @@ export interface UpdateProjectInput {
   description?: string | null;
 }
 
-export class ApiError extends Error {
-  readonly status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-  }
-}
-
 export const projectsQueryKey = ["projects"] as const;
 
 export function projectQueryKey(projectId: string) {
   return ["projects", projectId] as const;
-}
-
-async function parseErrorMessage(
-  response: Response,
-  fallback: string,
-): Promise<string> {
-  try {
-    const body = (await response.json()) as {
-      detail?: string | Array<{ msg?: string }>;
-    };
-    if (typeof body.detail === "string" && body.detail.trim()) {
-      return body.detail;
-    }
-    if (Array.isArray(body.detail) && body.detail.length > 0) {
-      const firstMessage = body.detail[0]?.msg;
-      if (firstMessage) {
-        return firstMessage;
-      }
-    }
-  } catch {
-    // Ignore JSON parse errors and fall back to default message.
-  }
-  return fallback;
 }
 
 export async function listProjects(): Promise<Project[]> {
