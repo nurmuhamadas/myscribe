@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from myscribe_be.config import Settings
 from myscribe_be.db import create_db_engine, create_session_factory, get_db
 from myscribe_be.routers.folders import router as folders_router
+from myscribe_be.routers.items import router as items_router
 from myscribe_be.routers.projects import router as projects_router
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await engine.dispose()
 
     app = FastAPI(title=app_settings.app_name, lifespan=lifespan)
+    app.state.settings = app_settings
 
     app.add_middleware(
         CORSMiddleware,
@@ -58,6 +60,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(projects_router)
     app.include_router(folders_router)
+    app.include_router(items_router)
 
     return app
 

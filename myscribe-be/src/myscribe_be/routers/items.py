@@ -1,0 +1,141 @@
+import uuid
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from psycopg.errors import UniqueViolation
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from myscribe_be.db import get_db
+from myscribe_be.media import MediaValidationError, store_validated_audio_source
+from myscribe_be.models.folder import Folder
+from myscribe_be.models.item import Item
+from myscribe_be.routers._common import get_project_or_404
+from myscribe_be.schemas.item import ItemLanguage, ItemRead
+
+router = APIRouter(prefix="/api", tags=["items"])
+
+MAX_ITEM_NAME_LENGTH = 255
+DEFAULT_ITEM_NAME = "Untitled"
+MAX_NAME_COLLISION_RETRIES = 5
+
+
+def derive_base_item_name(filename: str | None) -> str:
+    if not filename:
+        return DEFAULT_ITEM_NAME
+    basename = Path(filename).name
+    stem = Path(basename).stem.strip()
+    if not stem:
+        return DEFAULT_ITEM_NAME
+    truncated = stem[:MAX_ITEM_NAME_LENGTH].strip()
+    return truncated or DEFAULT_ITEM_NAME
+
+
+def choose_unique_sibling_name(base_name: str, existing_lower_names: set[str]) -> str:
+    if base_name.lower() not in existing_lower_names:
+        return base_name
+
+    counter = 2
+    while True:
+        suffix = f" ({counter})"
+        max_base_len = MAX_ITEM_NAME_LENGTH - len(suffix)
+        prefix = base_name[:max_base_len].rstrip() or DEFAULT_ITEM_NAME[:max_base_len]
+        candidate = f"{prefix}{suffix}"
+        if candidate.lower() not in existing_lower_names:
+            return candidate
+        counter += 1
+
+
+async def _get_sibling_item_lower_names(
+    db: AsyncSession,
+    project_id: uuid.UUID,
+    folder_id: uuid.UUID | None,
+) -> set[str]:
+    stmt = select(func.lower(Item.name)).where(Item.project_id == project_id)
+    if folder_id is None:
+        stmt = stmt.where(Item.folder_id.is_(None))
+    else:
+        stmt = stmt.where(Item.folder_id == folder_id)
+    result = await db.execute(stmt)
+    return set(result.scalars().all())
+
+
+@router.post(
+    "/projects/{project_id}/items",
+    response_model=ItemRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_item(
+    project_id: uuid.UUID,
+    request: Request,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    file: Annotated[UploadFile, File()],
+    language: Annotated[ItemLanguage, Form()],
+    folder_id: Annotated[uuid.UUID | None, Form()] = None,
+) -> ItemRead:
+    await get_project_or_404(db, project_id)
+
+    if folder_id is not None:
+        folder = await db.get(Folder, folder_id)
+        if folder is None or folder.project_id != project_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Folder not found.",
+            )
+
+    item_id = uuid.uuid4()
+    media_storage_dir: Path = request.app.state.settings.media_storage_dir
+
+    try:
+        stored = await store_validated_audio_source(file, media_storage_dir, item_id)
+    except MediaValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    base_name = derive_base_item_name(file.filename)
+
+    try:
+        for attempt in range(MAX_NAME_COLLISION_RETRIES):
+            existing_names = await _get_sibling_item_lower_names(db, project_id, folder_id)
+            resolved_name = choose_unique_sibling_name(base_name, existing_names)
+
+            item = Item(
+                id=item_id,
+                project_id=project_id,
+                folder_id=folder_id,
+                name=resolved_name,
+                audio_storage_path=stored.relative_path,
+                audio_original_extension=stored.original_extension,
+                audio_content_type=file.content_type,
+                duration_seconds=stored.duration_seconds,
+                language=language,
+                status="queued",
+                progress=0,
+                error_message=None,
+            )
+            db.add(item)
+            try:
+                await db.commit()
+                await db.refresh(item)
+                return ItemRead.model_validate(item)
+            except IntegrityError as exc:
+                await db.rollback()
+                if (
+                    isinstance(exc.orig, UniqueViolation)
+                    and attempt < MAX_NAME_COLLISION_RETRIES - 1
+                ):
+                    continue
+                raise
+    except Exception:
+        stored.absolute_path.unlink(missing_ok=True)
+        raise
+
+    stored.absolute_path.unlink(missing_ok=True)
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="Could not allocate a unique Item name.",
+    )

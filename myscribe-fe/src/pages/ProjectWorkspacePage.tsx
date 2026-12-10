@@ -6,6 +6,7 @@ import {
   Pencil,
   Plus,
   Trash2,
+  Upload,
 } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
@@ -19,6 +20,7 @@ import {
   type WorkspaceBreadcrumbItem,
 } from "@/components/ProjectWorkspaceLayout";
 import { RenameFolderDialog } from "@/components/RenameFolderDialog";
+import { UploadItemDialog } from "@/components/UploadItemDialog";
 import { Button } from "@/components/ui/button";
 import { isNotFoundError } from "@/lib/api";
 import {
@@ -42,6 +44,7 @@ export function ProjectWorkspacePage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [isCreateFolderOpen, setIsCreateFolderOpen] = useState(false);
+  const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [renamingFolder, setRenamingFolder] = useState<Folder | null>(null);
   const [movingFolder, setMovingFolder] = useState<Folder | null>(null);
   const [deletingFolder, setDeletingFolder] = useState<Folder | null>(null);
@@ -246,9 +249,17 @@ export function ProjectWorkspacePage() {
           </Button>
         </>
       ) : null}
-      <Button type="button" onClick={() => setIsCreateFolderOpen(true)}>
+      <Button
+        type="button"
+        variant="outline"
+        onClick={() => setIsCreateFolderOpen(true)}
+      >
         <Plus />
         New Folder
+      </Button>
+      <Button type="button" onClick={() => setIsUploadOpen(true)}>
+        <Upload className="size-4" aria-hidden="true" />
+        Upload
       </Button>
     </>
   );
@@ -371,6 +382,13 @@ export function ProjectWorkspacePage() {
         parentId={folderId ?? null}
         open={isCreateFolderOpen}
         onOpenChange={setIsCreateFolderOpen}
+      />
+
+      <UploadItemDialog
+        projectId={project.id}
+        folderId={folderId ?? null}
+        open={isUploadOpen}
+        onOpenChange={setIsUploadOpen}
       />
 
       <RenameFolderDialog

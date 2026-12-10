@@ -16,6 +16,9 @@ node_modules/
 dist/
 .pnpm-store/
 
+# Local media storage
+myscribe-be/data/
+
 # OS / Editor
 .DS_Store
 Thumbs.db
