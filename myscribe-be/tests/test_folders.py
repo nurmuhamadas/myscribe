@@ -316,3 +316,119 @@ async def test_deleting_project_cascade_deletes_all_folders(
         select(func.count(Folder.id)).where(Folder.project_id == uuid.UUID(project["id"]))
     )
     assert remaining_count == 0
+
+
+@pytest.mark.integration
+async def test_get_folder_returns_details_breadcrumbs_sorted_children_and_404_when_missing(
+    async_client: AsyncClient,
+) -> None:
+    missing_res = await async_client.get(f"/api/folders/{uuid.uuid4()}")
+    assert missing_res.status_code == 404
+    assert "not found" in missing_res.json()["detail"].lower()
+
+    project = await _create_project(async_client, "Detail Project")
+    root_res = await async_client.post(
+        f"/api/projects/{project['id']}/folders",
+        json={"name": "Interviews"},
+    )
+    assert root_res.status_code == 201
+    root = root_res.json()
+
+    for child_name in ["zebra", "Alpha", "beta"]:
+        res = await async_client.post(
+            f"/api/projects/{project['id']}/folders",
+            json={"name": child_name, "parent_id": root["id"]},
+        )
+        assert res.status_code == 201
+
+    detail_res = await async_client.get(f"/api/folders/{root['id']}")
+    assert detail_res.status_code == 200
+    detail = detail_res.json()
+
+    assert detail["id"] == root["id"]
+    assert detail["project_id"] == project["id"]
+    assert detail["parent_id"] is None
+    assert detail["name"] == "Interviews"
+    assert detail["created_at"]
+    assert detail["updated_at"]
+    assert detail["breadcrumbs"] == [{"id": root["id"], "name": "Interviews"}]
+    assert [child["name"] for child in detail["folders"]] == ["Alpha", "beta", "zebra"]
+
+
+@pytest.mark.integration
+async def test_get_folder_deeply_nested_breadcrumbs_and_direct_children_only(
+    async_client: AsyncClient,
+) -> None:
+    project_a = await _create_project(async_client, "Deep Project A")
+    project_b = await _create_project(async_client, "Deep Project B")
+
+    level1 = (
+        await async_client.post(
+            f"/api/projects/{project_a['id']}/folders",
+            json={"name": "2026"},
+        )
+    ).json()
+    level2 = (
+        await async_client.post(
+            f"/api/projects/{project_a['id']}/folders",
+            json={"name": "Q2", "parent_id": level1["id"]},
+        )
+    ).json()
+    level3 = (
+        await async_client.post(
+            f"/api/projects/{project_a['id']}/folders",
+            json={"name": "Interviews", "parent_id": level2["id"]},
+        )
+    ).json()
+    level4 = (
+        await async_client.post(
+            f"/api/projects/{project_a['id']}/folders",
+            json={"name": "Raw", "parent_id": level3["id"]},
+        )
+    ).json()
+
+    # Sibling of level3 with same name reused at another level and in another project
+    notes_under_l2 = await async_client.post(
+        f"/api/projects/{project_a['id']}/folders",
+        json={"name": "notes", "parent_id": level2["id"]},
+    )
+    assert notes_under_l2.status_code == 201
+
+    notes_under_l3 = await async_client.post(
+        f"/api/projects/{project_a['id']}/folders",
+        json={"name": "Notes", "parent_id": level3["id"]},
+    )
+    assert notes_under_l3.status_code == 201
+
+    notes_in_project_b = await async_client.post(
+        f"/api/projects/{project_b['id']}/folders",
+        json={"name": "Notes"},
+    )
+    assert notes_in_project_b.status_code == 201
+
+    # Duplicate sibling under nested parent -> 409 Conflict
+    dup_under_l3 = await async_client.post(
+        f"/api/projects/{project_a['id']}/folders",
+        json={"name": "  NOTES  ", "parent_id": level3["id"]},
+    )
+    assert dup_under_l3.status_code == 409
+
+    # Level 3 detail: breadcrumbs level1 -> level2 -> level3; direct children only
+    l3_detail = (await async_client.get(f"/api/folders/{level3['id']}")).json()
+    assert l3_detail["parent_id"] == level2["id"]
+    assert l3_detail["breadcrumbs"] == [
+        {"id": level1["id"], "name": "2026"},
+        {"id": level2["id"], "name": "Q2"},
+        {"id": level3["id"], "name": "Interviews"},
+    ]
+    assert [child["name"] for child in l3_detail["folders"]] == ["Notes", "Raw"]
+
+    # Level 4 leaf detail: breadcrumbs are level1 -> level2 -> level3 -> level4; no children
+    l4_detail = (await async_client.get(f"/api/folders/{level4['id']}")).json()
+    assert l4_detail["breadcrumbs"] == [
+        {"id": level1["id"], "name": "2026"},
+        {"id": level2["id"], "name": "Q2"},
+        {"id": level3["id"], "name": "Interviews"},
+        {"id": level4["id"], "name": "Raw"},
+    ]
+    assert l4_detail["folders"] == []

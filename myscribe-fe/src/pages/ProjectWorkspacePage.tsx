@@ -1,20 +1,23 @@
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowLeft,
+  ChevronRight,
   FileAudio,
   Folder as FolderIcon,
-  FolderOpen,
   Pencil,
   Plus,
 } from "lucide-react";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Link, useParams } from "react-router";
 
 import { CreateFolderDialog } from "@/components/CreateFolderDialog";
 import { EditProjectDialog } from "@/components/EditProjectDialog";
+import { FolderTree } from "@/components/FolderTree";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/api";
 import {
+  folderQueryKey,
+  getFolder,
   listProjectFolders,
   projectFoldersQueryKey,
   sortFoldersAlphabetically,
@@ -22,7 +25,10 @@ import {
 import { getProject, projectQueryKey } from "@/lib/projects";
 
 export function ProjectWorkspacePage() {
-  const { projectId } = useParams<{ projectId: string }>();
+  const { projectId, folderId } = useParams<{
+    projectId: string;
+    folderId?: string;
+  }>();
   const [isEditProjectOpen, setIsEditProjectOpen] = useState(false);
   const [isCreateFolderOpen, setIsCreateFolderOpen] = useState(false);
 
@@ -36,6 +42,12 @@ export function ProjectWorkspacePage() {
     queryKey: projectFoldersQueryKey(projectId ?? ""),
     queryFn: () => listProjectFolders(projectId ?? ""),
     enabled: Boolean(projectId) && projectQuery.isSuccess,
+  });
+
+  const folderDetailQuery = useQuery({
+    queryKey: folderQueryKey(folderId ?? ""),
+    queryFn: () => getFolder(folderId ?? ""),
+    enabled: Boolean(projectId && folderId) && projectQuery.isSuccess,
   });
 
   if (!projectId) {
@@ -105,10 +117,49 @@ export function ProjectWorkspacePage() {
     return null;
   }
 
+  const isFolderNotFound =
+    Boolean(folderId) &&
+    ((folderDetailQuery.isError &&
+      folderDetailQuery.error instanceof ApiError &&
+      folderDetailQuery.error.status === 404) ||
+      (folderDetailQuery.isSuccess &&
+        folderDetailQuery.data.project_id !== project.id));
+
+  if (isFolderNotFound) {
+    return (
+      <main className="mx-auto flex min-h-screen max-w-4xl flex-col items-start justify-center gap-4 px-6 py-16">
+        <h1 className="text-2xl font-semibold tracking-tight">
+          Folder not found
+        </h1>
+        <p className="text-muted-foreground text-sm">
+          The Folder you are looking for does not exist in this Project or may
+          have been deleted.
+        </p>
+        <Button asChild variant="outline">
+          <Link to="/">Back to Projects</Link>
+        </Button>
+      </main>
+    );
+  }
+
   const allFolders = foldersQuery.data ?? [];
   const rootFolders = sortFoldersAlphabetically(
     allFolders.filter((folder) => folder.parent_id === null),
   );
+  const currentFolder = folderId ? folderDetailQuery.data : undefined;
+  const displayedFolders = folderId
+    ? sortFoldersAlphabetically(currentFolder?.folders ?? [])
+    : rootFolders;
+  const isFoldersLoading = folderId
+    ? folderDetailQuery.isLoading
+    : foldersQuery.isLoading;
+  const foldersError = folderId
+    ? folderDetailQuery.isError
+      ? folderDetailQuery.error
+      : null
+    : foldersQuery.isError
+      ? foldersQuery.error
+      : null;
 
   return (
     <div className="flex min-h-screen flex-col md:flex-row">
@@ -148,43 +199,67 @@ export function ProjectWorkspacePage() {
           ) : null}
         </div>
 
-        <nav aria-label="Folder tree" className="flex flex-1 flex-col gap-1">
-          <Link
-            to={`/projects/${project.id}`}
-            aria-current="page"
-            className="bg-accent text-accent-foreground flex items-center gap-2 rounded-md px-2.5 py-1.5 text-sm font-medium"
-          >
-            <FolderOpen className="size-4 shrink-0" aria-hidden="true" />
-            <span className="truncate">{project.name}</span>
-          </Link>
-
-          {rootFolders.length > 0 ? (
-            <ul className="mt-1 space-y-0.5 pl-3">
-              {rootFolders.map((folder) => (
-                <li key={folder.id}>
-                  <div className="text-muted-foreground hover:bg-accent/60 hover:text-foreground flex items-center gap-2 rounded-md px-2.5 py-1.5 text-sm transition-colors">
-                    <FolderIcon
-                      className="size-4 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">{folder.name}</span>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </nav>
+        <FolderTree
+          projectId={project.id}
+          projectName={project.name}
+          folders={allFolders}
+          activeFolderId={folderId ?? null}
+        />
       </aside>
 
       <main className="flex flex-1 flex-col gap-8 p-6 md:p-8">
         <header className="flex flex-wrap items-center justify-between gap-4 border-b pb-5">
           <nav aria-label="Breadcrumb">
-            <ol className="flex items-center gap-2 text-sm">
-              <li>
-                <span className="text-foreground text-xl font-semibold tracking-tight">
-                  {project.name}
-                </span>
-              </li>
+            <ol className="flex flex-wrap items-center gap-1.5 text-sm">
+              {folderId && currentFolder ? (
+                <>
+                  <li>
+                    <Link
+                      to={`/projects/${project.id}`}
+                      className="text-muted-foreground hover:text-foreground transition-colors"
+                    >
+                      {project.name}
+                    </Link>
+                  </li>
+                  {currentFolder.breadcrumbs.map((crumb, index) => {
+                    const isLast =
+                      index === currentFolder.breadcrumbs.length - 1;
+                    return (
+                      <Fragment key={crumb.id}>
+                        <li aria-hidden="true">
+                          <ChevronRight className="text-muted-foreground size-4 shrink-0" />
+                        </li>
+                        <li>
+                          {isLast ? (
+                            <span
+                              aria-current="page"
+                              className="text-foreground text-base font-semibold tracking-tight"
+                            >
+                              {crumb.name}
+                            </span>
+                          ) : (
+                            <Link
+                              to={`/projects/${project.id}/folders/${crumb.id}`}
+                              className="text-muted-foreground hover:text-foreground transition-colors"
+                            >
+                              {crumb.name}
+                            </Link>
+                          )}
+                        </li>
+                      </Fragment>
+                    );
+                  })}
+                </>
+              ) : (
+                <li>
+                  <span
+                    aria-current="page"
+                    className="text-foreground text-xl font-semibold tracking-tight"
+                  >
+                    {project.name}
+                  </span>
+                </li>
+              )}
             </ol>
           </nav>
           <Button type="button" onClick={() => setIsCreateFolderOpen(true)}>
@@ -201,19 +276,21 @@ export function ProjectWorkspacePage() {
             Folders
           </h2>
 
-          {foldersQuery.isLoading ? (
+          {isFoldersLoading ? (
             <p className="text-muted-foreground text-sm">Loading Folders...</p>
-          ) : foldersQuery.isError ? (
+          ) : foldersError ? (
             <div
               role="alert"
               className="border-destructive/50 bg-destructive/5 text-destructive rounded-lg border p-4 text-sm"
             >
-              {foldersQuery.error.message}
+              {foldersError.message}
             </div>
-          ) : rootFolders.length === 0 ? (
+          ) : displayedFolders.length === 0 ? (
             <div className="rounded-lg border border-dashed px-6 py-10 text-center">
               <p className="text-muted-foreground text-sm">
-                No Folders yet. Create a Folder to organize this Project.
+                {folderId
+                  ? "No Folders yet. Create a Folder inside this Folder."
+                  : "No Folders yet. Create a Folder to organize this Project."}
               </p>
             </div>
           ) : (
@@ -221,16 +298,18 @@ export function ProjectWorkspacePage() {
               aria-label="Folders"
               className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3"
             >
-              {rootFolders.map((folder) => (
-                <li
-                  key={folder.id}
-                  className="bg-card hover:bg-accent/40 flex items-center gap-3 rounded-lg border px-4 py-3 text-sm font-medium transition-colors"
-                >
-                  <FolderIcon
-                    className="text-muted-foreground size-4 shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">{folder.name}</span>
+              {displayedFolders.map((folder) => (
+                <li key={folder.id}>
+                  <Link
+                    to={`/projects/${project.id}/folders/${folder.id}`}
+                    className="bg-card hover:bg-accent/40 flex items-center gap-3 rounded-lg border px-4 py-3 text-sm font-medium transition-colors"
+                  >
+                    <FolderIcon
+                      className="text-muted-foreground size-4 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">{folder.name}</span>
+                  </Link>
                 </li>
               ))}
             </ul>
@@ -266,7 +345,7 @@ export function ProjectWorkspacePage() {
 
       <CreateFolderDialog
         projectId={project.id}
-        parentId={null}
+        parentId={folderId ?? null}
         open={isCreateFolderOpen}
         onOpenChange={setIsCreateFolderOpen}
       />

@@ -20,6 +20,10 @@ export function App() {
     <Routes>
       <Route path="/" element={<ProjectsPage />} />
       <Route path="/projects/:projectId" element={<ProjectWorkspacePage />} />
+      <Route
+        path="/projects/:projectId/folders/:folderId"
+        element={<ProjectWorkspacePage />}
+      />
       <Route path="*" element={<NotFoundPage />} />
     </Routes>
   );

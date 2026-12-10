@@ -381,4 +381,493 @@ describe("ProjectWorkspacePage", () => {
       await screen.findByRole("heading", { name: "Projects" }),
     ).toBeInTheDocument();
   });
+
+  it("navigates into nested Folders from the main pane, displays clickable breadcrumbs, and navigates back via breadcrumbs", async () => {
+    const user = userEvent.setup();
+    const projectId = "00000000-0000-0000-0000-000000000001";
+    const yearFolderId = "10000000-0000-0000-0000-000000000001";
+    const q2FolderId = "10000000-0000-0000-0000-000000000002";
+    const rawFolderId = "10000000-0000-0000-0000-000000000003";
+
+    const project = makeProject({
+      id: projectId,
+      name: "Research Archive",
+      folder_count: 3,
+    });
+    const yearFolder = makeFolder({
+      id: yearFolderId,
+      project_id: projectId,
+      name: "2026",
+    });
+    const q2Folder = makeFolder({
+      id: q2FolderId,
+      project_id: projectId,
+      parent_id: yearFolderId,
+      name: "Q2",
+    });
+    const rawFolder = makeFolder({
+      id: rawFolderId,
+      project_id: projectId,
+      parent_id: q2FolderId,
+      name: "Raw Audio",
+    });
+
+    server.use(
+      http.get(apiUrl(`/api/projects/${projectId}`), () =>
+        HttpResponse.json(project),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/folders`), () =>
+        HttpResponse.json([yearFolder, q2Folder, rawFolder]),
+      ),
+      http.get(apiUrl(`/api/folders/${yearFolderId}`), () =>
+        HttpResponse.json({
+          ...yearFolder,
+          breadcrumbs: [{ id: yearFolderId, name: "2026" }],
+          folders: [q2Folder],
+        }),
+      ),
+      http.get(apiUrl(`/api/folders/${q2FolderId}`), () =>
+        HttpResponse.json({
+          ...q2Folder,
+          breadcrumbs: [
+            { id: yearFolderId, name: "2026" },
+            { id: q2FolderId, name: "Q2" },
+          ],
+          folders: [rawFolder],
+        }),
+      ),
+    );
+
+    renderApp({ initialEntries: [`/projects/${projectId}`] });
+
+    await screen.findByRole("complementary", { name: /project sidebar/i });
+    const main = screen.getByRole("main");
+    const yearLink = await within(main).findByRole("link", { name: "2026" });
+    expect(yearLink).toHaveAttribute(
+      "href",
+      `/projects/${projectId}/folders/${yearFolderId}`,
+    );
+
+    // Click into 2026 -> shows Q2
+    await user.click(yearLink);
+
+    const q2Link = await within(main).findByRole("link", { name: "Q2" });
+    expect(q2Link).toHaveAttribute(
+      "href",
+      `/projects/${projectId}/folders/${q2FolderId}`,
+    );
+
+    // Click into Q2 -> shows breadcrumbs Research Archive > 2026 > Q2 and child Raw Audio
+    await user.click(q2Link);
+
+    expect(
+      await within(main).findByRole("link", { name: "Raw Audio" }),
+    ).toBeInTheDocument();
+    expect(within(main).getByText(/no items yet/i)).toBeInTheDocument();
+
+    const breadcrumbNav = within(main).getByRole("navigation", {
+      name: /breadcrumb/i,
+    });
+    expect(
+      within(breadcrumbNav).getByRole("link", { name: "Research Archive" }),
+    ).toHaveAttribute("href", `/projects/${projectId}`);
+    expect(
+      within(breadcrumbNav).getByRole("link", { name: "2026" }),
+    ).toHaveAttribute("href", `/projects/${projectId}/folders/${yearFolderId}`);
+    expect(within(breadcrumbNav).getByText("Q2")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+
+    // Click ancestor breadcrumb "2026" -> back to 2026
+    await user.click(within(breadcrumbNav).getByRole("link", { name: "2026" }));
+    expect(
+      await within(main).findByRole("link", { name: "Q2" }),
+    ).toBeInTheDocument();
+
+    // Click root breadcrumb "Research Archive" -> back to Project root
+    await user.click(
+      within(breadcrumbNav).getByRole("link", { name: "Research Archive" }),
+    );
+    expect(
+      await within(main).findByRole("link", { name: "2026" }),
+    ).toBeInTheDocument();
+  });
+
+  it("renders a collapsible recursive sidebar Folder tree with independent expand/collapse, active highlighting, and auto-expanded ancestors", async () => {
+    const user = userEvent.setup();
+    const projectId = "00000000-0000-0000-0000-000000000001";
+    const alphaId = "10000000-0000-0000-0000-000000000001";
+    const zetaId = "10000000-0000-0000-0000-000000000002";
+    const childBId = "10000000-0000-0000-0000-000000000003";
+    const childAId = "10000000-0000-0000-0000-000000000004";
+    const grandchildId = "10000000-0000-0000-0000-000000000005";
+
+    const project = makeProject({
+      id: projectId,
+      name: "Podcast Series",
+      folder_count: 5,
+    });
+    const alpha = makeFolder({
+      id: alphaId,
+      project_id: projectId,
+      name: "Alpha",
+    });
+    const zeta = makeFolder({
+      id: zetaId,
+      project_id: projectId,
+      name: "zeta",
+    });
+    const childB = makeFolder({
+      id: childBId,
+      project_id: projectId,
+      parent_id: alphaId,
+      name: "Beta Child",
+    });
+    const childA = makeFolder({
+      id: childAId,
+      project_id: projectId,
+      parent_id: alphaId,
+      name: "aardvark Child",
+    });
+    const grandchild = makeFolder({
+      id: grandchildId,
+      project_id: projectId,
+      parent_id: childAId,
+      name: "Deep Leaf",
+    });
+
+    server.use(
+      http.get(apiUrl(`/api/projects/${projectId}`), () =>
+        HttpResponse.json(project),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/folders`), () =>
+        HttpResponse.json([zeta, childB, alpha, grandchild, childA]),
+      ),
+      http.get(apiUrl(`/api/folders/${childAId}`), () =>
+        HttpResponse.json({
+          ...childA,
+          breadcrumbs: [
+            { id: alphaId, name: "Alpha" },
+            { id: childAId, name: "aardvark Child" },
+          ],
+          folders: [grandchild],
+        }),
+      ),
+      http.get(apiUrl(`/api/folders/${grandchildId}`), () =>
+        HttpResponse.json({
+          ...grandchild,
+          breadcrumbs: [
+            { id: alphaId, name: "Alpha" },
+            { id: childAId, name: "aardvark Child" },
+            { id: grandchildId, name: "Deep Leaf" },
+          ],
+          folders: [],
+        }),
+      ),
+    );
+
+    const { unmount } = renderApp({
+      initialEntries: [`/projects/${projectId}`],
+    });
+
+    const sidebar = await screen.findByRole("complementary", {
+      name: /project sidebar/i,
+    });
+    const treeNav = within(sidebar).getByRole("navigation", {
+      name: /folder tree/i,
+    });
+
+    // Project root is active; Alpha's children are initially collapsed
+    const rootLink = within(treeNav).getByRole("link", {
+      name: "Podcast Series",
+    });
+    expect(rootLink).toHaveAttribute("aria-current", "page");
+    expect(
+      within(treeNav).queryByRole("link", { name: "aardvark Child" }),
+    ).not.toBeInTheDocument();
+
+    // Expand Alpha via its toggle button without navigating away from Project root
+    const expandAlpha = await within(treeNav).findByRole("button", {
+      name: /expand alpha/i,
+    });
+    expect(expandAlpha).toHaveAttribute("aria-expanded", "false");
+    await user.click(expandAlpha);
+
+    expect(
+      within(treeNav).getByRole("button", { name: /collapse alpha/i }),
+    ).toHaveAttribute("aria-expanded", "true");
+    // Still on Project root!
+    expect(rootLink).toHaveAttribute("aria-current", "page");
+
+    // Children of Alpha are sorted alphabetically case-insensitively
+    const childALink = within(treeNav).getByRole("link", {
+      name: "aardvark Child",
+    });
+    const childBLink = within(treeNav).getByRole("link", {
+      name: "Beta Child",
+    });
+    expect(
+      childALink.compareDocumentPosition(childBLink) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Clicking "aardvark Child" in sidebar navigates into it and highlights it
+    await user.click(childALink);
+
+    const main = screen.getByRole("main");
+    expect(
+      await within(main).findByRole("link", { name: "Deep Leaf" }),
+    ).toBeInTheDocument();
+    expect(childALink).toHaveAttribute("aria-current", "page");
+    expect(rootLink).not.toHaveAttribute("aria-current", "page");
+
+    // Collapse Alpha via toggle button -> hides children without navigating
+    await user.click(
+      within(treeNav).getByRole("button", { name: /collapse alpha/i }),
+    );
+    expect(
+      within(treeNav).queryByRole("link", { name: "aardvark Child" }),
+    ).not.toBeInTheDocument();
+    // Main pane still shows aardvark Child's contents
+    expect(
+      within(main).getByRole("link", { name: "Deep Leaf" }),
+    ).toBeInTheDocument();
+
+    unmount();
+
+    // Direct navigation to deeply nested Folder auto-expands all ancestors and highlights active leaf
+    renderApp({
+      initialEntries: [`/projects/${projectId}/folders/${grandchildId}`],
+    });
+
+    const deepSidebar = await screen.findByRole("complementary", {
+      name: /project sidebar/i,
+    });
+    const deepTree = within(deepSidebar).getByRole("navigation", {
+      name: /folder tree/i,
+    });
+
+    const leafLink = await within(deepTree).findByRole("link", {
+      name: "Deep Leaf",
+    });
+    expect(leafLink).toHaveAttribute("aria-current", "page");
+    expect(
+      within(deepTree).getByRole("link", { name: "Alpha" }),
+    ).toBeInTheDocument();
+    expect(
+      within(deepTree).getByRole("link", { name: "aardvark Child" }),
+    ).toBeInTheDocument();
+  });
+
+  it("creates a nested Folder inside the currently open Folder, allows reusing a name from another parent, and surfaces 409 Conflict for duplicate siblings", async () => {
+    const user = userEvent.setup();
+    const projectId = "00000000-0000-0000-0000-000000000001";
+    const parentFolderId = "10000000-0000-0000-0000-000000000001";
+
+    let project = makeProject({
+      id: projectId,
+      name: "Client Notes",
+      folder_count: 1,
+    });
+    const parentFolder = makeFolder({
+      id: parentFolderId,
+      project_id: projectId,
+      name: "Notes",
+    });
+    const folders: Folder[] = [parentFolder];
+    let capturedBody: { name?: string; parent_id?: string | null } | null =
+      null;
+
+    server.use(
+      http.get(apiUrl("/api/projects"), () => HttpResponse.json([project])),
+      http.get(apiUrl(`/api/projects/${projectId}`), () =>
+        HttpResponse.json(project),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/folders`), () =>
+        HttpResponse.json(folders),
+      ),
+      http.get(apiUrl(`/api/folders/${parentFolderId}`), () =>
+        HttpResponse.json({
+          ...parentFolder,
+          breadcrumbs: [{ id: parentFolderId, name: "Notes" }],
+          folders: folders.filter((f) => f.parent_id === parentFolderId),
+        }),
+      ),
+      http.post(
+        apiUrl(`/api/projects/${projectId}/folders`),
+        async ({ request }) => {
+          const body = (await request.json()) as {
+            name: string;
+            parent_id?: string | null;
+          };
+          capturedBody = body;
+          const trimmed = body.name.trim();
+          const duplicate = folders.some(
+            (f) =>
+              f.parent_id === (body.parent_id ?? null) &&
+              f.name.toLowerCase() === trimmed.toLowerCase(),
+          );
+          if (duplicate) {
+            return HttpResponse.json(
+              {
+                detail:
+                  "A Folder with this name already exists in this location.",
+              },
+              { status: 409 },
+            );
+          }
+          const created = makeFolder({
+            id: `10000000-0000-0000-0000-00000000000${folders.length + 1}`,
+            project_id: projectId,
+            parent_id: body.parent_id ?? null,
+            name: trimmed,
+          });
+          folders.push(created);
+          project = { ...project, folder_count: folders.length };
+          return HttpResponse.json(created, { status: 201 });
+        },
+      ),
+    );
+
+    renderApp({
+      initialEntries: [`/projects/${projectId}/folders/${parentFolderId}`],
+    });
+
+    await screen.findByRole("complementary", { name: /project sidebar/i });
+    const main = screen.getByRole("main");
+    expect(
+      await within(main).findByText(/no folders yet/i),
+    ).toBeInTheDocument();
+
+    // Create child Folder with the same name as its parent ("Notes") -> allowed!
+    await user.click(within(main).getByRole("button", { name: /new folder/i }));
+    const dialog = screen.getByRole("dialog", { name: /new folder/i });
+    await user.type(within(dialog).getByLabelText(/name/i), "Notes");
+    await user.click(
+      within(dialog).getByRole("button", { name: /create folder/i }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /new folder/i }),
+      ).not.toBeInTheDocument();
+    });
+
+    expect(capturedBody).toEqual({
+      name: "Notes",
+      parent_id: parentFolderId,
+    });
+    expect(
+      await within(main).findByRole("link", { name: "Notes" }),
+    ).toBeInTheDocument();
+
+    // Attempt duplicate sibling inside the same nested Folder -> 409 Conflict inline
+    await user.click(within(main).getByRole("button", { name: /new folder/i }));
+    const conflictDialog = screen.getByRole("dialog", { name: /new folder/i });
+    await user.type(within(conflictDialog).getByLabelText(/name/i), "notes");
+    await user.click(
+      within(conflictDialog).getByRole("button", { name: /create folder/i }),
+    );
+
+    expect(await within(conflictDialog).findByRole("alert")).toHaveTextContent(
+      "A Folder with this name already exists in this location.",
+    );
+
+    // Close dialog and navigate back to / -> folder_count updated to 2
+    await user.click(
+      within(conflictDialog).getByRole("button", { name: /cancel/i }),
+    );
+    const sidebar = screen.getByRole("complementary", {
+      name: /project sidebar/i,
+    });
+    await user.click(
+      within(sidebar).getByRole("link", { name: /back to projects/i }),
+    );
+    expect(await screen.findByText("2 Folders")).toBeInTheDocument();
+  });
+
+  it("renders a clear not-found state with a link back to / for a nonexistent Folder URL", async () => {
+    const projectId = "00000000-0000-0000-0000-000000000001";
+    const missingFolderId = "10000000-0000-0000-0000-000000000999";
+    const project = makeProject({
+      id: projectId,
+      name: "Existing Project",
+    });
+
+    server.use(
+      http.get(apiUrl(`/api/projects/${projectId}`), () =>
+        HttpResponse.json(project),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/folders`), () =>
+        HttpResponse.json([]),
+      ),
+      http.get(apiUrl(`/api/folders/${missingFolderId}`), () =>
+        HttpResponse.json({ detail: "Folder not found." }, { status: 404 }),
+      ),
+      http.get(apiUrl("/api/projects"), () => HttpResponse.json([project])),
+    );
+
+    renderApp({
+      initialEntries: [`/projects/${projectId}/folders/${missingFolderId}`],
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: /folder not found/i }),
+    ).toBeInTheDocument();
+
+    const backLink = screen.getByRole("link", { name: /back to projects/i });
+    expect(backLink).toHaveAttribute("href", "/");
+
+    const user = userEvent.setup();
+    await user.click(backLink);
+    expect(
+      await screen.findByRole("heading", { name: "Projects" }),
+    ).toBeInTheDocument();
+  });
+
+  it("renders a clear not-found state with a link back to / when the Folder belongs to a different Project", async () => {
+    const projectAId = "00000000-0000-0000-0000-000000000001";
+    const projectBId = "00000000-0000-0000-0000-000000000002";
+    const folderInBId = "10000000-0000-0000-0000-000000000002";
+
+    const projectA = makeProject({
+      id: projectAId,
+      name: "Project A",
+    });
+    const folderInB = makeFolder({
+      id: folderInBId,
+      project_id: projectBId,
+      name: "Foreign Folder",
+    });
+
+    server.use(
+      http.get(apiUrl(`/api/projects/${projectAId}`), () =>
+        HttpResponse.json(projectA),
+      ),
+      http.get(apiUrl(`/api/projects/${projectAId}/folders`), () =>
+        HttpResponse.json([]),
+      ),
+      http.get(apiUrl(`/api/folders/${folderInBId}`), () =>
+        HttpResponse.json({
+          ...folderInB,
+          breadcrumbs: [{ id: folderInBId, name: "Foreign Folder" }],
+          folders: [],
+        }),
+      ),
+      http.get(apiUrl("/api/projects"), () => HttpResponse.json([projectA])),
+    );
+
+    renderApp({
+      initialEntries: [`/projects/${projectAId}/folders/${folderInBId}`],
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: /folder not found/i }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Foreign Folder")).not.toBeInTheDocument();
+
+    const backLink = screen.getByRole("link", { name: /back to projects/i });
+    expect(backLink).toHaveAttribute("href", "/");
+  });
 });

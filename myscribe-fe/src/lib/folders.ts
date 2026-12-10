@@ -9,6 +9,16 @@ export interface Folder {
   updated_at: string;
 }
 
+export interface FolderBreadcrumb {
+  id: string;
+  name: string;
+}
+
+export interface FolderDetail extends Folder {
+  breadcrumbs: FolderBreadcrumb[];
+  folders: Folder[];
+}
+
 export interface CreateFolderInput {
   name: string;
   parent_id?: string | null;
@@ -16,6 +26,10 @@ export interface CreateFolderInput {
 
 export function projectFoldersQueryKey(projectId: string) {
   return ["projects", projectId, "folders"] as const;
+}
+
+export function folderQueryKey(folderId: string) {
+  return ["folders", folderId] as const;
 }
 
 export function sortFoldersAlphabetically(folders: Folder[]): Folder[] {
@@ -37,6 +51,17 @@ export async function listProjectFolders(projectId: string): Promise<Folder[]> {
     );
   }
   return (await response.json()) as Folder[];
+}
+
+export async function getFolder(folderId: string): Promise<FolderDetail> {
+  const response = await fetch(apiUrl(`/api/folders/${folderId}`));
+  if (!response.ok) {
+    throw new ApiError(
+      response.status,
+      await parseErrorMessage(response, "Failed to load Folder."),
+    );
+  }
+  return (await response.json()) as FolderDetail;
 }
 
 export async function createFolder(

@@ -12,7 +12,11 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { createFolder, projectFoldersQueryKey } from "@/lib/folders";
+import {
+  createFolder,
+  folderQueryKey,
+  projectFoldersQueryKey,
+} from "@/lib/folders";
 import { projectQueryKey, projectsQueryKey } from "@/lib/projects";
 
 const MAX_FOLDER_NAME_LENGTH = 255;
@@ -41,7 +45,7 @@ export function CreateFolderDialog({
         parent_id: parentId,
       }),
     onSuccess: async () => {
-      await Promise.all([
+      const invalidations = [
         queryClient.invalidateQueries({
           queryKey: projectFoldersQueryKey(projectId),
         }),
@@ -51,7 +55,15 @@ export function CreateFolderDialog({
         queryClient.invalidateQueries({
           queryKey: projectsQueryKey,
         }),
-      ]);
+      ];
+      if (parentId) {
+        invalidations.push(
+          queryClient.invalidateQueries({
+            queryKey: folderQueryKey(parentId),
+          }),
+        );
+      }
+      await Promise.all(invalidations);
       resetForm();
       onOpenChange(false);
     },

@@ -32,3 +32,15 @@ class FolderRead(BaseModel):
     name: str
     created_at: datetime
     updated_at: datetime
+
+
+class FolderBreadcrumb(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+
+
+class FolderDetail(FolderRead):
+    breadcrumbs: list[FolderBreadcrumb]
+    folders: list[FolderRead]

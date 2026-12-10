@@ -3,14 +3,20 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from psycopg.errors import UniqueViolation
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from myscribe_be.db import get_db
 from myscribe_be.models.folder import Folder
 from myscribe_be.models.project import Project
-from myscribe_be.schemas.folder import FolderCreate, FolderRead
+from myscribe_be.schemas.folder import (
+    FolderBreadcrumb,
+    FolderCreate,
+    FolderDetail,
+    FolderRead,
+)
 
 router = APIRouter(prefix="/api", tags=["folders"])
 
@@ -89,3 +95,59 @@ async def create_folder(
         raise
     await db.refresh(folder)
     return FolderRead.model_validate(folder)
+
+
+@router.get("/folders/{folder_id}", response_model=FolderDetail)
+async def get_folder(
+    folder_id: uuid.UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> FolderDetail:
+    folder = await db.get(Folder, folder_id)
+    if folder is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Folder not found.",
+        )
+
+    ancestors_cte = (
+        select(
+            Folder.id,
+            Folder.parent_id,
+            Folder.name,
+            literal(0).label("depth"),
+        )
+        .where(Folder.id == folder_id)
+        .cte(name="ancestors", recursive=True)
+    )
+    parent_alias = aliased(Folder)
+    ancestors_cte = ancestors_cte.union_all(
+        select(
+            parent_alias.id,
+            parent_alias.parent_id,
+            parent_alias.name,
+            (ancestors_cte.c.depth + 1).label("depth"),
+        ).join(ancestors_cte, parent_alias.id == ancestors_cte.c.parent_id)
+    )
+    breadcrumbs_stmt = select(ancestors_cte.c.id, ancestors_cte.c.name).order_by(
+        ancestors_cte.c.depth.desc()
+    )
+    breadcrumbs_rows = (await db.execute(breadcrumbs_stmt)).all()
+    breadcrumbs = [FolderBreadcrumb(id=row.id, name=row.name) for row in breadcrumbs_rows]
+
+    children_stmt = (
+        select(Folder)
+        .where(Folder.parent_id == folder_id)
+        .order_by(func.lower(Folder.name).asc(), Folder.id.asc())
+    )
+    children = (await db.execute(children_stmt)).scalars().all()
+
+    return FolderDetail(
+        id=folder.id,
+        project_id=folder.project_id,
+        parent_id=folder.parent_id,
+        name=folder.name,
+        created_at=folder.created_at,
+        updated_at=folder.updated_at,
+        breadcrumbs=breadcrumbs,
+        folders=[FolderRead.model_validate(child) for child in children],
+    )
