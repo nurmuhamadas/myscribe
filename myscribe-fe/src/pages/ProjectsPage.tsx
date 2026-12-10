@@ -60,12 +60,9 @@ export function ProjectsPage() {
   const projects = sortByNameAlphabetically(projectsQuery.data ?? []);
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-5xl flex-col gap-8 px-6 py-12">
+    <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-8 px-6 py-10">
       <header className="flex flex-wrap items-center justify-between gap-4 border-b pb-6">
-        <div className="space-y-1">
-          <p className="text-muted-foreground text-sm font-medium">MyScribe</p>
-          <h1 className="text-3xl font-semibold tracking-tight">Projects</h1>
-        </div>
+        <h1 className="text-3xl font-semibold tracking-tight">Projects</h1>
         <Button type="button" onClick={() => setIsCreateDialogOpen(true)}>
           <Plus />
           New Project

@@ -3,6 +3,7 @@ import { render, type RenderOptions } from "@testing-library/react";
 import { MemoryRouter, type MemoryRouterProps } from "react-router";
 
 import { App } from "@/App";
+import { ThemeProvider } from "@/components/ThemeProvider";
 import { createQueryClient } from "@/lib/query-client";
 
 export interface RenderAppOptions extends Omit<RenderOptions, "wrapper"> {
@@ -18,11 +19,13 @@ export function renderApp(options: RenderAppOptions = {}) {
   } = options;
 
   const result = render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={initialEntries}>
-        <App />
-      </MemoryRouter>
-    </QueryClientProvider>,
+    <ThemeProvider>
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={initialEntries}>
+          <App />
+        </MemoryRouter>
+      </QueryClientProvider>
+    </ThemeProvider>,
     renderOptions,
   );
 

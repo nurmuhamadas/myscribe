@@ -46,7 +46,7 @@ interface WorkspaceNotFoundProps {
 
 function WorkspaceNotFound({ title, description }: WorkspaceNotFoundProps) {
   return (
-    <main className="mx-auto flex min-h-screen max-w-4xl flex-col items-start justify-center gap-4 px-6 py-16">
+    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col items-start justify-center gap-4 px-6 py-16">
       <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
       <p className="text-muted-foreground text-sm">{description}</p>
       <Button asChild variant="outline">
@@ -153,7 +153,7 @@ export function ProjectWorkspacePage() {
 
   if (projectQuery.isLoading) {
     return (
-      <main className="mx-auto flex min-h-screen max-w-4xl items-center justify-center px-6 py-16">
+      <main className="mx-auto flex w-full max-w-4xl flex-1 items-center justify-center px-6 py-16">
         <p className="text-muted-foreground text-sm">Loading Project...</p>
       </main>
     );
@@ -170,7 +170,7 @@ export function ProjectWorkspacePage() {
     }
 
     return (
-      <main className="mx-auto flex min-h-screen max-w-4xl flex-col items-start justify-center gap-4 px-6 py-16">
+      <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col items-start justify-center gap-4 px-6 py-16">
         <div
           role="alert"
           className="border-destructive/50 bg-destructive/5 text-destructive w-full rounded-lg border p-4 text-sm"
@@ -224,7 +224,7 @@ export function ProjectWorkspacePage() {
       : null;
 
   return (
-    <div className="flex min-h-screen flex-col md:flex-row">
+    <div className="flex flex-1 flex-col md:flex-row">
       <aside
         aria-label="Project sidebar"
         className="bg-muted/30 flex w-full shrink-0 flex-col gap-6 border-b p-5 md:w-72 md:border-r md:border-b-0"
