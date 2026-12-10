@@ -15,6 +15,7 @@ function makeProject(
   return {
     description: null,
     folder_count: 0,
+    item_count: 0,
     created_at: "2026-04-01T10:00:00Z",
     updated_at: "2026-04-01T10:00:00Z",
     ...overrides,

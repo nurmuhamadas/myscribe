@@ -21,7 +21,16 @@ import {
 } from "@/components/ProjectWorkspaceLayout";
 import { RenameFolderDialog } from "@/components/RenameFolderDialog";
 import { UploadItemDialog } from "@/components/UploadItemDialog";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { isNotFoundError } from "@/lib/api";
 import {
   collectFolderSubtreeIds,
@@ -33,8 +42,31 @@ import {
   projectFoldersQueryKey,
   type Folder,
 } from "@/lib/folders";
+import {
+  formatItemDuration,
+  formatItemStatus,
+  formatItemUploadedAt,
+  listProjectItems,
+  projectItemsQueryKey,
+  type ItemStatus,
+} from "@/lib/items";
 import { sortByNameAlphabetically } from "@/lib/naming";
 import { getProject, projectQueryKey, projectsQueryKey } from "@/lib/projects";
+
+function itemStatusBadgeVariant(
+  status: ItemStatus,
+): "secondary" | "default" | "outline" | "destructive" {
+  switch (status) {
+    case "queued":
+      return "secondary";
+    case "transcribing":
+      return "default";
+    case "completed":
+      return "outline";
+    case "failed":
+      return "destructive";
+  }
+}
 
 export function ProjectWorkspacePage() {
   const { projectId, folderId } = useParams<{
@@ -120,6 +152,18 @@ export function ProjectWorkspacePage() {
     queryKey: folderQueryKey(folderId ?? ""),
     queryFn: () => getFolder(folderId ?? ""),
     enabled: Boolean(projectId && folderId) && projectQuery.isSuccess,
+  });
+
+  const isFolderReadyForItems =
+    !folderId ||
+    (folderDetailQuery.isSuccess &&
+      folderDetailQuery.data.project_id === projectQuery.data?.id);
+
+  const itemsQuery = useQuery({
+    queryKey: projectItemsQueryKey(projectId ?? "", folderId ?? null),
+    queryFn: () => listProjectItems(projectId ?? "", folderId ?? null),
+    enabled:
+      Boolean(projectId) && projectQuery.isSuccess && isFolderReadyForItems,
   });
 
   if (!projectId) {
@@ -363,18 +407,68 @@ export function ProjectWorkspacePage() {
         >
           Items
         </h2>
-        <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-6 py-12 text-center">
-          <FileAudio
-            className="text-muted-foreground size-6"
-            aria-hidden="true"
-          />
-          <p className="text-sm font-medium">No Items yet</p>
-          <p className="text-muted-foreground max-w-md text-sm">
-            {folderId
-              ? "Audio sources and transcripts for this Folder will appear here once Items are supported."
-              : "Audio sources and transcripts for this Project will appear here once Items are supported."}
-          </p>
-        </div>
+        {itemsQuery.isLoading ? (
+          <p className="text-muted-foreground text-sm">Loading Items...</p>
+        ) : itemsQuery.isError ? (
+          <div
+            role="alert"
+            className="border-destructive/50 bg-destructive/5 text-destructive rounded-lg border p-4 text-sm"
+          >
+            {itemsQuery.error.message}
+          </div>
+        ) : (itemsQuery.data ?? []).length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed px-6 py-12 text-center">
+            <FileAudio
+              className="text-muted-foreground size-6"
+              aria-hidden="true"
+            />
+            <p className="text-sm font-medium">No Items yet</p>
+            <p className="text-muted-foreground max-w-md text-sm">
+              {folderId
+                ? "Upload an Audio Source to create your first Item in this Folder."
+                : "Upload an Audio Source to create your first Item in this Project."}
+            </p>
+          </div>
+        ) : (
+          <div className="rounded-lg border">
+            <Table aria-label="Items">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Name</TableHead>
+                  <TableHead>Uploaded</TableHead>
+                  <TableHead>Duration</TableHead>
+                  <TableHead>Status</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(itemsQuery.data ?? []).map((item) => (
+                  <TableRow key={item.id}>
+                    <TableCell className="max-w-xs font-medium">
+                      <div className="flex items-center gap-2.5">
+                        <FileAudio
+                          className="text-muted-foreground size-4 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">{item.name}</span>
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {formatItemUploadedAt(item.created_at)}
+                    </TableCell>
+                    <TableCell className="text-muted-foreground tabular-nums">
+                      {formatItemDuration(item.duration_seconds)}
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant={itemStatusBadgeVariant(item.status)}>
+                        {formatItemStatus(item)}
+                      </Badge>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
       </section>
 
       <CreateFolderDialog

@@ -1,5 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Folder, FolderOpen, Pencil, Plus, Trash2 } from "lucide-react";
+import {
+  FileAudio,
+  Folder,
+  FolderOpen,
+  Pencil,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 
@@ -26,6 +33,10 @@ import {
 
 function formatFolderCount(count: number): string {
   return count === 1 ? "1 Folder" : `${count} Folders`;
+}
+
+function formatItemCount(count: number): string {
+  return count === 1 ? "1 Item" : `${count} Items`;
 }
 
 export function ProjectsPage() {
@@ -125,9 +136,15 @@ export function ProjectsPage() {
                 ) : null}
               </CardHeader>
               <CardContent>
-                <div className="text-muted-foreground flex items-center gap-2 text-sm">
-                  <Folder className="size-4" aria-hidden="true" />
-                  <span>{formatFolderCount(project.folder_count)}</span>
+                <div className="text-muted-foreground flex flex-wrap items-center gap-4 text-sm">
+                  <div className="flex items-center gap-1.5">
+                    <Folder className="size-4" aria-hidden="true" />
+                    <span>{formatFolderCount(project.folder_count)}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <FileAudio className="size-4" aria-hidden="true" />
+                    <span>{formatItemCount(project.item_count)}</span>
+                  </div>
                 </div>
               </CardContent>
               <CardFooter

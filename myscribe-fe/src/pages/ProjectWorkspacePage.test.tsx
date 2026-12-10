@@ -15,6 +15,7 @@ function makeProject(
   return {
     description: null,
     folder_count: 0,
+    item_count: 0,
     created_at: "2026-04-01T10:00:00Z",
     updated_at: "2026-04-01T10:00:00Z",
     ...overrides,
@@ -113,7 +114,7 @@ describe("ProjectWorkspacePage", () => {
     expect(within(main).getByText(/no items yet/i)).toBeInTheDocument();
     expect(
       within(main).getByText(
-        "Audio sources and transcripts for this Project will appear here once Items are supported.",
+        "Upload an Audio Source to create your first Item in this Project.",
       ),
     ).toBeInTheDocument();
   });
@@ -471,7 +472,7 @@ describe("ProjectWorkspacePage", () => {
     expect(within(main).getByText(/no items yet/i)).toBeInTheDocument();
     expect(
       within(main).getByText(
-        "Audio sources and transcripts for this Folder will appear here once Items are supported.",
+        "Upload an Audio Source to create your first Item in this Folder.",
       ),
     ).toBeInTheDocument();
 
@@ -504,7 +505,7 @@ describe("ProjectWorkspacePage", () => {
     ).toBeInTheDocument();
     expect(
       within(main).getByText(
-        "Audio sources and transcripts for this Project will appear here once Items are supported.",
+        "Upload an Audio Source to create your first Item in this Project.",
       ),
     ).toBeInTheDocument();
   });

@@ -14,6 +14,7 @@ function makeProject(
   return {
     description: null,
     folder_count: 0,
+    item_count: 0,
     created_at: "2026-04-01T10:00:00Z",
     updated_at: "2026-04-01T10:00:00Z",
     ...overrides,
@@ -42,18 +43,21 @@ describe("ProjectsPage", () => {
             name: "zebra Notes",
             description: "Field recordings",
             folder_count: 3,
+            item_count: 5,
           }),
           makeProject({
             id: "00000000-0000-0000-0000-000000000001",
             name: "Alpha Research",
             description: null,
             folder_count: 0,
+            item_count: 0,
           }),
           makeProject({
             id: "00000000-0000-0000-0000-000000000002",
             name: "beta Interviews",
             description: "Customer discovery sessions",
             folder_count: 1,
+            item_count: 1,
           }),
         ]);
       }),
@@ -73,6 +77,9 @@ describe("ProjectsPage", () => {
     expect(screen.getByText("0 Folders")).toBeInTheDocument();
     expect(screen.getByText("1 Folder")).toBeInTheDocument();
     expect(screen.getByText("3 Folders")).toBeInTheDocument();
+    expect(screen.getByText("0 Items")).toBeInTheDocument();
+    expect(screen.getByText("1 Item")).toBeInTheDocument();
+    expect(screen.getByText("5 Items")).toBeInTheDocument();
   });
 
   it("creates a Project from the New Project dialog, trims whitespace, and refreshes the list", async () => {

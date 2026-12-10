@@ -62,6 +62,40 @@ async def _get_sibling_item_lower_names(
     return set(result.scalars().all())
 
 
+async def _ensure_folder_in_project(
+    db: AsyncSession,
+    project_id: uuid.UUID,
+    folder_id: uuid.UUID,
+) -> Folder:
+    folder = await db.get(Folder, folder_id)
+    if folder is None or folder.project_id != project_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Folder not found.",
+        )
+    return folder
+
+
+@router.get("/projects/{project_id}/items", response_model=list[ItemRead])
+async def list_project_items(
+    project_id: uuid.UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    folder_id: uuid.UUID | None = None,
+) -> list[ItemRead]:
+    await get_project_or_404(db, project_id)
+
+    stmt = select(Item).where(Item.project_id == project_id)
+    if folder_id is None:
+        stmt = stmt.where(Item.folder_id.is_(None))
+    else:
+        await _ensure_folder_in_project(db, project_id, folder_id)
+        stmt = stmt.where(Item.folder_id == folder_id)
+
+    stmt = stmt.order_by(Item.created_at.desc(), Item.id.desc())
+    result = await db.execute(stmt)
+    return [ItemRead.model_validate(item) for item in result.scalars().all()]
+
+
 @router.post(
     "/projects/{project_id}/items",
     response_model=ItemRead,
@@ -78,12 +112,7 @@ async def upload_item(
     await get_project_or_404(db, project_id)
 
     if folder_id is not None:
-        folder = await db.get(Folder, folder_id)
-        if folder is None or folder.project_id != project_id:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Folder not found.",
-            )
+        await _ensure_folder_in_project(db, project_id, folder_id)
 
     item_id = uuid.uuid4()
     media_storage_dir: Path = request.app.state.settings.media_storage_dir

@@ -10,6 +10,9 @@ export const handlers = [
   http.get(apiUrl("/api/projects"), () => {
     return HttpResponse.json([]);
   }),
+  http.get(apiUrl("/api/projects/:projectId/items"), () => {
+    return HttpResponse.json([]);
+  }),
 ];
 
 export const server = setupServer(...handlers);

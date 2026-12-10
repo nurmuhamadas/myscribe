@@ -56,6 +56,55 @@ export function itemQueryKey(itemId: string) {
   return ["items", itemId] as const;
 }
 
+export function listProjectItems(
+  projectId: string,
+  folderId?: string | null,
+): Promise<Item[]> {
+  const query = folderId ? `?folder_id=${encodeURIComponent(folderId)}` : "";
+  return requestJson<Item[]>(`/api/projects/${projectId}/items${query}`, {
+    fallbackError: "Failed to load Items.",
+  });
+}
+
+export function formatItemDuration(durationSeconds: number): string {
+  const totalSeconds = Math.max(0, Math.round(durationSeconds));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const paddedMinutes = String(minutes).padStart(2, "0");
+  const paddedSeconds = String(seconds).padStart(2, "0");
+  if (hours > 0) {
+    return `${hours}:${paddedMinutes}:${paddedSeconds}`;
+  }
+  return `${paddedMinutes}:${paddedSeconds}`;
+}
+
+export function formatItemUploadedAt(isoString: string): string {
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) {
+    return isoString;
+  }
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(date);
+}
+
+export function formatItemStatus(
+  item: Pick<Item, "status" | "progress">,
+): string {
+  switch (item.status) {
+    case "queued":
+      return "Queued";
+    case "transcribing":
+      return `Transcribing ${item.progress}%`;
+    case "completed":
+      return "Completed";
+    case "failed":
+      return "Failed";
+  }
+}
+
 export function uploadItem(
   projectId: string,
   input: UploadItemInput,
