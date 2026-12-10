@@ -870,4 +870,392 @@ describe("ProjectWorkspacePage", () => {
     const backLink = screen.getByRole("link", { name: /back to projects/i });
     expect(backLink).toHaveAttribute("href", "/");
   });
+
+  it("deletes a child Folder from the main pane after confirmation, supports cancellation, and syncs sidebar and Project folder_count", async () => {
+    const user = userEvent.setup();
+    const projectId = "00000000-0000-0000-0000-000000000001";
+    const archiveId = "10000000-0000-0000-0000-000000000001";
+    const nestedChildId = "10000000-0000-0000-0000-000000000002";
+    const activeId = "10000000-0000-0000-0000-000000000003";
+
+    let folders: Folder[] = [
+      makeFolder({
+        id: archiveId,
+        project_id: projectId,
+        name: "Archive",
+      }),
+      makeFolder({
+        id: nestedChildId,
+        project_id: projectId,
+        parent_id: archiveId,
+        name: "2025",
+      }),
+      makeFolder({
+        id: activeId,
+        project_id: projectId,
+        name: "Active",
+      }),
+    ];
+    let project = makeProject({
+      id: projectId,
+      name: "Client Interviews",
+      folder_count: folders.length,
+    });
+    const deletedIds: string[] = [];
+
+    server.use(
+      http.get(apiUrl("/api/projects"), () => HttpResponse.json([project])),
+      http.get(apiUrl(`/api/projects/${projectId}`), () =>
+        HttpResponse.json(project),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/folders`), () =>
+        HttpResponse.json(folders),
+      ),
+      http.delete(apiUrl("/api/folders/:folderId"), ({ params }) => {
+        const targetId = String(params.folderId);
+        deletedIds.push(targetId);
+        // Cascade-delete target and descendants
+        const toRemove = new Set<string>([targetId]);
+        let added = true;
+        while (added) {
+          added = false;
+          for (const folder of folders) {
+            if (
+              folder.parent_id &&
+              toRemove.has(folder.parent_id) &&
+              !toRemove.has(folder.id)
+            ) {
+              toRemove.add(folder.id);
+              added = true;
+            }
+          }
+        }
+        folders = folders.filter((f) => !toRemove.has(f.id));
+        project = { ...project, folder_count: folders.length };
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    renderApp({ initialEntries: [`/projects/${projectId}`] });
+
+    const sidebar = await screen.findByRole("complementary", {
+      name: /project sidebar/i,
+    });
+    const main = screen.getByRole("main");
+
+    expect(
+      await within(main).findByRole("link", { name: "Archive" }),
+    ).toBeInTheDocument();
+    expect(
+      within(sidebar).getByRole("link", { name: "Archive" }),
+    ).toBeInTheDocument();
+
+    // Open delete confirmation dialog and cancel
+    await user.click(
+      within(main).getByRole("button", { name: /delete archive/i }),
+    );
+    const cancelDialog = screen.getByRole("dialog", {
+      name: /delete folder/i,
+    });
+    expect(cancelDialog).toHaveTextContent("Archive");
+    expect(cancelDialog).toHaveTextContent(
+      /all nested folders and items inside it will be permanently deleted/i,
+    );
+
+    await user.click(
+      within(cancelDialog).getByRole("button", { name: /cancel/i }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /delete folder/i }),
+      ).not.toBeInTheDocument();
+    });
+    expect(deletedIds).toEqual([]);
+    expect(
+      within(main).getByRole("link", { name: "Archive" }),
+    ).toBeInTheDocument();
+
+    // Open delete confirmation dialog again and confirm
+    await user.click(
+      within(main).getByRole("button", { name: /delete archive/i }),
+    );
+    const confirmDialog = screen.getByRole("dialog", {
+      name: /delete folder/i,
+    });
+    await user.click(
+      within(confirmDialog).getByRole("button", { name: /delete folder/i }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /delete folder/i }),
+      ).not.toBeInTheDocument();
+    });
+
+    expect(deletedIds).toEqual([archiveId]);
+    await waitFor(() => {
+      expect(
+        within(main).queryByRole("link", { name: "Archive" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      within(sidebar).queryByRole("link", { name: "Archive" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(main).getByRole("link", { name: "Active" }),
+    ).toBeInTheDocument();
+
+    // Navigate back to / -> Project folder_count reflects cascade deletion (3 -> 1)
+    await user.click(
+      within(sidebar).getByRole("link", { name: /back to projects/i }),
+    );
+    expect(await screen.findByText("1 Folder")).toBeInTheDocument();
+  });
+
+  it("deletes the currently open nested Folder and navigates cleanly to its parent Folder", async () => {
+    const user = userEvent.setup();
+    const projectId = "00000000-0000-0000-0000-000000000001";
+    const yearId = "10000000-0000-0000-0000-000000000001";
+    const q2Id = "10000000-0000-0000-0000-000000000002";
+    const leafId = "10000000-0000-0000-0000-000000000003";
+    const siblingId = "10000000-0000-0000-0000-000000000004";
+
+    let folders: Folder[] = [
+      makeFolder({ id: yearId, project_id: projectId, name: "2026" }),
+      makeFolder({
+        id: q2Id,
+        project_id: projectId,
+        parent_id: yearId,
+        name: "Q2",
+      }),
+      makeFolder({
+        id: leafId,
+        project_id: projectId,
+        parent_id: q2Id,
+        name: "Raw Audio",
+      }),
+      makeFolder({
+        id: siblingId,
+        project_id: projectId,
+        parent_id: yearId,
+        name: "Q1",
+      }),
+    ];
+    let project = makeProject({
+      id: projectId,
+      name: "Research Archive",
+      folder_count: folders.length,
+    });
+
+    function buildFolderDetail(id: string) {
+      const folder = folders.find((f) => f.id === id);
+      if (!folder) return null;
+      const breadcrumbs: Array<{ id: string; name: string }> = [];
+      let cursor: Folder | undefined = folder;
+      while (cursor) {
+        breadcrumbs.unshift({ id: cursor.id, name: cursor.name });
+        cursor = cursor.parent_id
+          ? folders.find((f) => f.id === cursor?.parent_id)
+          : undefined;
+      }
+      return {
+        ...folder,
+        breadcrumbs,
+        folders: folders.filter((f) => f.parent_id === folder.id),
+      };
+    }
+
+    server.use(
+      http.get(apiUrl("/api/projects"), () => HttpResponse.json([project])),
+      http.get(apiUrl(`/api/projects/${projectId}`), () =>
+        HttpResponse.json(project),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/folders`), () =>
+        HttpResponse.json(folders),
+      ),
+      http.get(apiUrl("/api/folders/:folderId"), ({ params }) => {
+        const detail = buildFolderDetail(String(params.folderId));
+        if (!detail) {
+          return HttpResponse.json(
+            { detail: "Folder not found." },
+            { status: 404 },
+          );
+        }
+        return HttpResponse.json(detail);
+      }),
+      http.delete(apiUrl("/api/folders/:folderId"), ({ params }) => {
+        const targetId = String(params.folderId);
+        const toRemove = new Set<string>([targetId]);
+        let added = true;
+        while (added) {
+          added = false;
+          for (const folder of folders) {
+            if (
+              folder.parent_id &&
+              toRemove.has(folder.parent_id) &&
+              !toRemove.has(folder.id)
+            ) {
+              toRemove.add(folder.id);
+              added = true;
+            }
+          }
+        }
+        folders = folders.filter((f) => !toRemove.has(f.id));
+        project = { ...project, folder_count: folders.length };
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    renderApp({ initialEntries: [`/projects/${projectId}/folders/${q2Id}`] });
+
+    await screen.findByRole("complementary", { name: /project sidebar/i });
+    const main = screen.getByRole("main");
+    expect(
+      await within(main).findByRole("link", { name: "Raw Audio" }),
+    ).toBeInTheDocument();
+
+    // Click Delete button for the currently open Folder Q2 in main pane header
+    await user.click(within(main).getByRole("button", { name: /delete q2/i }));
+    const dialog = screen.getByRole("dialog", { name: /delete folder/i });
+    expect(dialog).toHaveTextContent("Q2");
+    expect(dialog).toHaveTextContent(
+      /all nested folders and items inside it will be permanently deleted/i,
+    );
+
+    await user.click(
+      within(dialog).getByRole("button", { name: /delete folder/i }),
+    );
+
+    // Navigated cleanly to parent Folder "2026"
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /delete folder/i }),
+      ).not.toBeInTheDocument();
+    });
+
+    const breadcrumbNav = within(main).getByRole("navigation", {
+      name: /breadcrumb/i,
+    });
+    await waitFor(() => {
+      expect(within(breadcrumbNav).getByText("2026")).toHaveAttribute(
+        "aria-current",
+        "page",
+      );
+    });
+    expect(within(main).getByRole("link", { name: "Q1" })).toBeInTheDocument();
+    expect(
+      within(main).queryByRole("link", { name: "Q2" }),
+    ).not.toBeInTheDocument();
+
+    const sidebar = screen.getByRole("complementary", {
+      name: /project sidebar/i,
+    });
+    expect(
+      within(sidebar).queryByRole("link", { name: "Q2" }),
+    ).not.toBeInTheDocument();
+    expect(within(sidebar).getByRole("link", { name: "2026" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+
+    // Back to / confirms folder_count updated from 4 -> 2
+    await user.click(
+      within(sidebar).getByRole("link", { name: /back to projects/i }),
+    );
+    expect(await screen.findByText("2 Folders")).toBeInTheDocument();
+  });
+
+  it("deletes the currently open root Folder and navigates cleanly to /projects/:projectId", async () => {
+    const user = userEvent.setup();
+    const projectId = "00000000-0000-0000-0000-000000000001";
+    const rootId = "10000000-0000-0000-0000-000000000001";
+
+    let folders: Folder[] = [
+      makeFolder({ id: rootId, project_id: projectId, name: "Solo Root" }),
+    ];
+    let project = makeProject({
+      id: projectId,
+      name: "Solo Project",
+      folder_count: 1,
+    });
+
+    server.use(
+      http.get(apiUrl("/api/projects"), () => HttpResponse.json([project])),
+      http.get(apiUrl(`/api/projects/${projectId}`), () =>
+        HttpResponse.json(project),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/folders`), () =>
+        HttpResponse.json(folders),
+      ),
+      http.get(apiUrl(`/api/folders/${rootId}`), () => {
+        const folder = folders.find((f) => f.id === rootId);
+        if (!folder) {
+          return HttpResponse.json(
+            { detail: "Folder not found." },
+            { status: 404 },
+          );
+        }
+        return HttpResponse.json({
+          ...folder,
+          breadcrumbs: [{ id: rootId, name: "Solo Root" }],
+          folders: [],
+        });
+      }),
+      http.delete(apiUrl(`/api/folders/${rootId}`), () => {
+        folders = [];
+        project = { ...project, folder_count: 0 };
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    renderApp({
+      initialEntries: [`/projects/${projectId}/folders/${rootId}`],
+    });
+
+    await screen.findByRole("complementary", { name: /project sidebar/i });
+    const main = screen.getByRole("main");
+    await user.click(
+      await within(main).findByRole("button", { name: /delete solo root/i }),
+    );
+    const dialog = screen.getByRole("dialog", { name: /delete folder/i });
+    await user.click(
+      within(dialog).getByRole("button", { name: /delete folder/i }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: /delete folder/i }),
+      ).not.toBeInTheDocument();
+    });
+
+    // Navigated cleanly to Project root (/projects/:projectId)
+    const breadcrumbNav = within(main).getByRole("navigation", {
+      name: /breadcrumb/i,
+    });
+    await waitFor(() => {
+      expect(within(breadcrumbNav).getByText("Solo Project")).toHaveAttribute(
+        "aria-current",
+        "page",
+      );
+    });
+    expect(
+      within(main).getByText(/create a folder to organize this project/i),
+    ).toBeInTheDocument();
+
+    const sidebar = screen.getByRole("complementary", {
+      name: /project sidebar/i,
+    });
+    expect(
+      within(sidebar).queryByRole("link", { name: "Solo Root" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(sidebar).getByRole("link", { name: "Solo Project" }),
+    ).toHaveAttribute("aria-current", "page");
+
+    // Back to / confirms folder_count updated to 0 Folders
+    await user.click(
+      within(sidebar).getByRole("link", { name: /back to projects/i }),
+    );
+    expect(await screen.findByText("0 Folders")).toBeInTheDocument();
+  });
 });
