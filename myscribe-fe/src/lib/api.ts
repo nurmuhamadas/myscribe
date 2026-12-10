@@ -19,6 +19,12 @@ export class ApiError extends Error {
   }
 }
 
+export function isNotFoundError(error: unknown): boolean {
+  return (
+    error instanceof ApiError && (error.status === 404 || error.status === 422)
+  );
+}
+
 export async function parseErrorMessage(
   response: Response,
   fallback: string,
