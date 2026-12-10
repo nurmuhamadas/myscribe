@@ -425,4 +425,218 @@ describe("ProjectWorkspacePage Items list", () => {
     await new Promise((resolve) => setTimeout(resolve, 1500));
     expect(requestCount).toBe(1);
   }, 6000);
+
+  it("renders live incremental Transcribing percentage progress bar and updates as polling progresses", async () => {
+    const projectId = "00000000-0000-0000-0000-000000000040";
+    const itemId = "20000000-0000-0000-0000-000000000041";
+    const project = makeProject({
+      id: projectId,
+      name: "Live Progress",
+      item_count: 1,
+    });
+
+    const snapshots: Item[][] = [
+      [
+        makeItem({
+          id: itemId,
+          project_id: projectId,
+          name: "Interview",
+          status: "transcribing",
+          progress: 25,
+        }),
+      ],
+      [
+        makeItem({
+          id: itemId,
+          project_id: projectId,
+          name: "Interview",
+          status: "transcribing",
+          progress: 75,
+        }),
+      ],
+      [
+        makeItem({
+          id: itemId,
+          project_id: projectId,
+          name: "Interview",
+          status: "completed",
+          progress: 100,
+        }),
+      ],
+    ];
+
+    let pollCount = 0;
+    server.use(
+      http.get(apiUrl(`/api/projects/${projectId}`), () =>
+        HttpResponse.json(project),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/folders`), () =>
+        HttpResponse.json([]),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/items`), () => {
+        const index = Math.min(pollCount, snapshots.length - 1);
+        pollCount += 1;
+        return HttpResponse.json(snapshots[index]);
+      }),
+    );
+
+    renderApp({ initialEntries: [`/projects/${projectId}`] });
+
+    const table = await screen.findByRole("table", { name: /items/i });
+    expect(within(table).getByText("Transcribing 25%")).toBeInTheDocument();
+    const progressBar = within(table).getByRole("progressbar", {
+      name: /transcription progress for interview/i,
+    });
+    expect(progressBar).toHaveAttribute("aria-valuenow", "25");
+
+    await waitFor(
+      () => {
+        expect(within(table).getByText("Transcribing 75%")).toBeInTheDocument();
+        expect(
+          within(table).getByRole("progressbar", {
+            name: /transcription progress for interview/i,
+          }),
+        ).toHaveAttribute("aria-valuenow", "75");
+      },
+      { timeout: 3000 },
+    );
+
+    await waitFor(
+      () => {
+        expect(within(table).getByText("Completed")).toBeInTheDocument();
+        expect(
+          within(table).queryByRole("progressbar"),
+        ).not.toBeInTheDocument();
+      },
+      { timeout: 3000 },
+    );
+  }, 10000);
+
+  it("shows Retry only on Failed Items, re-queues and resumes polling on Retry, and surfaces Retry errors", async () => {
+    const user = userEvent.setup();
+    const projectId = "00000000-0000-0000-0000-000000000050";
+    const failedId = "20000000-0000-0000-0000-000000000051";
+    const completedId = "20000000-0000-0000-0000-000000000052";
+
+    const project = makeProject({
+      id: projectId,
+      name: "Retry Project",
+      item_count: 2,
+    });
+
+    let failedItem: Item = makeItem({
+      id: failedId,
+      project_id: projectId,
+      name: "Flaky Clip",
+      status: "failed",
+      progress: 0,
+      error_message: "CUDA out of memory",
+      created_at: "2026-04-02T10:00:00Z",
+    });
+    const completedItem: Item = makeItem({
+      id: completedId,
+      project_id: projectId,
+      name: "Done Clip",
+      status: "completed",
+      progress: 100,
+      created_at: "2026-04-01T10:00:00Z",
+    });
+
+    let retryAttempts = 0;
+    let pollsAfterRetry = 0;
+
+    server.use(
+      http.get(apiUrl(`/api/projects/${projectId}`), () =>
+        HttpResponse.json(project),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/folders`), () =>
+        HttpResponse.json([]),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/items`), () => {
+        if (retryAttempts >= 2) {
+          pollsAfterRetry += 1;
+          if (pollsAfterRetry === 2) {
+            failedItem = {
+              ...failedItem,
+              status: "transcribing",
+              progress: 60,
+            };
+          } else if (pollsAfterRetry >= 3) {
+            failedItem = {
+              ...failedItem,
+              status: "completed",
+              progress: 100,
+            };
+          }
+        }
+        return HttpResponse.json([failedItem, completedItem]);
+      }),
+      http.post(apiUrl(`/api/items/${failedId}/retry`), () => {
+        retryAttempts += 1;
+        if (retryAttempts === 1) {
+          return HttpResponse.json(
+            { detail: "Only Failed Items can be retried." },
+            { status: 409 },
+          );
+        }
+        failedItem = {
+          ...failedItem,
+          status: "queued",
+          progress: 0,
+          error_message: null,
+        };
+        return HttpResponse.json(failedItem);
+      }),
+    );
+
+    renderApp({ initialEntries: [`/projects/${projectId}`] });
+
+    const table = await screen.findByRole("table", { name: /items/i });
+    const rows = within(table).getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(2);
+
+    // Failed Item has Retry button; Completed Item does NOT
+    const failedRow = rows[0];
+    const completedRow = rows[1];
+    expect(
+      within(failedRow).getByRole("button", { name: /retry flaky clip/i }),
+    ).toBeEnabled();
+    expect(
+      within(completedRow).queryByRole("button", { name: /retry/i }),
+    ).not.toBeInTheDocument();
+
+    // First Retry attempt returns 409 -> displays inline alert
+    await user.click(
+      within(failedRow).getByRole("button", { name: /retry flaky clip/i }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /only failed items can be retried/i,
+    );
+
+    // Second Retry attempt succeeds -> resets to Queued, resumes polling -> Transcribing 60% -> Completed
+    await user.click(
+      within(failedRow).getByRole("button", { name: /retry flaky clip/i }),
+    );
+
+    await waitFor(() => {
+      expect(within(table).getByText("Queued")).toBeInTheDocument();
+      expect(
+        within(table).queryByRole("button", { name: /retry flaky clip/i }),
+      ).not.toBeInTheDocument();
+    });
+
+    await waitFor(
+      () => {
+        expect(within(table).getByText("Transcribing 60%")).toBeInTheDocument();
+      },
+      { timeout: 3000 },
+    );
+
+    await waitFor(
+      () => {
+        expect(within(table).getAllByText("Completed")).toHaveLength(2);
+      },
+      { timeout: 3000 },
+    );
+  }, 10000);
 });

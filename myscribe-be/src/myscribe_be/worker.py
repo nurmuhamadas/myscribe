@@ -8,7 +8,8 @@ from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from sqlalchemy import delete, update
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from myscribe_be.models.item import Item
@@ -61,7 +62,39 @@ class TranscriptionWorker:
         if self._worker_task is not None and not self._worker_task.done():
             return
         self._stopping = False
+        await self._recover_unfinished_items()
         self._worker_task = asyncio.create_task(self._run_loop(), name="transcription-worker")
+
+    async def _recover_unfinished_items(self) -> None:
+        try:
+            async with self._session_factory() as session:
+                stmt = (
+                    select(Item.id)
+                    .where(Item.status.in_(("queued", "transcribing")))
+                    .order_by(Item.created_at.asc(), Item.id.asc())
+                )
+                unfinished_ids = list((await session.execute(stmt)).scalars().all())
+                if not unfinished_ids:
+                    return
+
+                await session.execute(
+                    delete(TranscriptSegment).where(TranscriptSegment.item_id.in_(unfinished_ids))
+                )
+                await session.execute(
+                    update(Item)
+                    .where(Item.id.in_(unfinished_ids))
+                    .values(status="queued", progress=0, error_message=None)
+                )
+                await session.commit()
+        except (SQLAlchemyError, OSError):
+            logger.warning(
+                "Skipping startup transcription recovery because the database is unavailable.",
+                exc_info=True,
+            )
+            return
+
+        for item_id in unfinished_ids:
+            self.enqueue(item_id)
 
     async def stop(self) -> None:
         self._stopping = True
@@ -115,7 +148,11 @@ class TranscriptionWorker:
             async with self._session_factory() as session:
                 await session.execute(
                     update(Item)
-                    .where(Item.id == item_id, Item.status == "transcribing")
+                    .where(
+                        Item.id == item_id,
+                        Item.status == "transcribing",
+                        Item.progress < clamped,
+                    )
                     .values(progress=clamped)
                 )
                 await session.commit()

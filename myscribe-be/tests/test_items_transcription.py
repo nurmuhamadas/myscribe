@@ -4,6 +4,7 @@ import threading
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from sqlalchemy import delete, select
 from myscribe_be.config import Settings
 from myscribe_be.db import create_db_engine, create_session_factory
 from myscribe_be.main import create_app
+from myscribe_be.models.item import Item
 from myscribe_be.models.project import Project
 from myscribe_be.models.transcript_segment import TranscriptSegment
 from myscribe_be.transcription import ProgressCallback, TranscribedSegment, WordTiming
@@ -510,3 +512,433 @@ async def test_worker_isolates_transcription_errors_clears_partial_segments_and_
                 assert remaining == []
     finally:
         await engine.dispose()
+
+
+async def _wait_for_item_progress(
+    client: AsyncClient,
+    item_id: str,
+    expected_progress: int,
+    *,
+    timeout: float = 5.0,
+) -> dict:
+    deadline = asyncio.get_running_loop().time() + timeout
+    last_body: dict | None = None
+    while asyncio.get_running_loop().time() < deadline:
+        resp = await client.get(f"/api/items/{item_id}")
+        assert resp.status_code == 200
+        body = resp.json()
+        last_body = body
+        if body["status"] == "transcribing" and body["progress"] == expected_progress:
+            return body
+        await asyncio.sleep(0.03)
+    raise AssertionError(
+        f"Timed out waiting for item {item_id} progress={expected_progress}; last={last_body}"
+    )
+
+
+async def test_worker_persists_incremental_progress_updates_while_transcribing_and_completes_at_100(
+    migrated_test_database: None,
+    test_database_url: str,
+    media_storage_dir: Path,
+    sample_wav_bytes: bytes,
+) -> None:
+    step1_release = threading.Event()
+    step2_release = threading.Event()
+    step3_release = threading.Event()
+
+    class SteppedProgressTranscriber:
+        def transcribe(
+            self,
+            audio_path: Path,
+            *,
+            language: str,
+            duration_seconds: float,
+            cancel_event: threading.Event,
+            on_progress: ProgressCallback | None = None,
+        ) -> list[TranscribedSegment]:
+            assert on_progress is not None
+            on_progress(25)
+            assert step1_release.wait(timeout=5.0), "Step 1 was not released"
+            on_progress(75)
+            assert step2_release.wait(timeout=5.0), "Step 2 was not released"
+            # Attempting to report >= 100 while still transcribing must clamp at 99%
+            on_progress(100)
+            assert step3_release.wait(timeout=5.0), "Step 3 was not released"
+            return [
+                TranscribedSegment(
+                    start_time=0.0,
+                    end_time=2.0,
+                    text="Streamed transcript",
+                    words=[
+                        WordTiming(word="Streamed", start=0.0, end=1.0),
+                        WordTiming(word="transcript", start=1.0, end=2.0),
+                    ],
+                )
+            ]
+
+    async with _committed_worker_client(
+        test_database_url,
+        media_storage_dir,
+        SteppedProgressTranscriber(),
+    ) as (client, created_project_ids):
+        project_resp = await client.post("/api/projects", json={"name": f"Progress-{uuid.uuid4()}"})
+        assert project_resp.status_code == 201
+        project = project_resp.json()
+        created_project_ids.append(uuid.UUID(project["id"]))
+
+        upload_resp = await client.post(
+            f"/api/projects/{project['id']}/items",
+            data={"language": "id"},
+            files={"file": ("Streaming.wav", sample_wav_bytes, "audio/wav")},
+        )
+        assert upload_resp.status_code == 201
+        item = upload_resp.json()
+
+        at_25 = await _wait_for_item_progress(client, item["id"], 25)
+        assert at_25["status"] == "transcribing"
+        assert at_25["progress"] == 25
+
+        # Also verify the Items list endpoint surfaces the live percentage
+        list_resp = await client.get(f"/api/projects/{project['id']}/items")
+        assert list_resp.status_code == 200
+        assert list_resp.json()[0]["progress"] == 25
+
+        step1_release.set()
+        at_75 = await _wait_for_item_progress(client, item["id"], 75)
+        assert at_75["status"] == "transcribing"
+        assert at_75["progress"] == 75
+
+        step2_release.set()
+        at_99 = await _wait_for_item_progress(client, item["id"], 99)
+        assert at_99["status"] == "transcribing"
+        assert at_99["progress"] == 99
+
+        step3_release.set()
+        done = await _wait_for_item_status(client, item["id"], {"completed", "failed"})
+        assert done["status"] == "completed"
+        assert done["progress"] == 100
+        assert [seg["text"] for seg in done["segments"]] == ["Streamed transcript"]
+
+
+async def test_startup_recovery_resets_interrupted_items_clears_partial_segments_and_runs_fifo(
+    migrated_test_database: None,
+    test_database_url: str,
+    media_storage_dir: Path,
+    sample_wav_bytes: bytes,
+) -> None:
+    project_id = uuid.uuid4()
+    interrupted_transcribing_id = uuid.uuid4()
+    interrupted_queued_id = uuid.uuid4()
+    completed_id = uuid.uuid4()
+    failed_id = uuid.uuid4()
+
+    # Write real audio files for the seeded items
+    for item_id in (interrupted_transcribing_id, interrupted_queued_id, completed_id, failed_id):
+        (media_storage_dir / f"{item_id}.wav").write_bytes(sample_wav_bytes)
+
+    base_time = datetime(2026, 4, 1, 10, 0, 0, tzinfo=UTC)
+    engine = create_db_engine(test_database_url)
+    session_factory = create_session_factory(engine)
+    try:
+        async with session_factory() as session:
+            session.add(Project(id=project_id, name=f"Recovery-{project_id}"))
+            await session.flush()
+
+            session.add_all(
+                [
+                    Item(
+                        id=interrupted_transcribing_id,
+                        project_id=project_id,
+                        folder_id=None,
+                        name="Interrupted Transcribing",
+                        audio_storage_path=f"{interrupted_transcribing_id}.wav",
+                        audio_original_extension=".wav",
+                        audio_content_type="audio/wav",
+                        duration_seconds=2.0,
+                        language="id",
+                        status="transcribing",
+                        progress=62,
+                        error_message="stale error",
+                        created_at=base_time,
+                        updated_at=base_time,
+                    ),
+                    Item(
+                        id=interrupted_queued_id,
+                        project_id=project_id,
+                        folder_id=None,
+                        name="Interrupted Queued",
+                        audio_storage_path=f"{interrupted_queued_id}.wav",
+                        audio_original_extension=".wav",
+                        audio_content_type="audio/wav",
+                        duration_seconds=2.0,
+                        language="en",
+                        status="queued",
+                        progress=15,
+                        error_message=None,
+                        created_at=base_time + timedelta(seconds=10),
+                        updated_at=base_time + timedelta(seconds=10),
+                    ),
+                    Item(
+                        id=completed_id,
+                        project_id=project_id,
+                        folder_id=None,
+                        name="Already Completed",
+                        audio_storage_path=f"{completed_id}.wav",
+                        audio_original_extension=".wav",
+                        audio_content_type="audio/wav",
+                        duration_seconds=2.0,
+                        language="id",
+                        status="completed",
+                        progress=100,
+                        error_message=None,
+                        created_at=base_time + timedelta(seconds=20),
+                        updated_at=base_time + timedelta(seconds=20),
+                    ),
+                    Item(
+                        id=failed_id,
+                        project_id=project_id,
+                        folder_id=None,
+                        name="Already Failed",
+                        audio_storage_path=f"{failed_id}.wav",
+                        audio_original_extension=".wav",
+                        audio_content_type="audio/wav",
+                        duration_seconds=2.0,
+                        language="en",
+                        status="failed",
+                        progress=0,
+                        error_message="previous decode error",
+                        created_at=base_time + timedelta(seconds=30),
+                        updated_at=base_time + timedelta(seconds=30),
+                    ),
+                ]
+            )
+            await session.flush()
+
+            # Seed partial segments on interrupted items and a real segment on the completed item
+            session.add_all(
+                [
+                    TranscriptSegment(
+                        item_id=interrupted_transcribing_id,
+                        position=0,
+                        start_time=0.0,
+                        end_time=0.5,
+                        text="Partial interrupted segment",
+                        words=[{"word": "Partial", "start": 0.0, "end": 0.5}],
+                    ),
+                    TranscriptSegment(
+                        item_id=interrupted_queued_id,
+                        position=0,
+                        start_time=0.0,
+                        end_time=0.4,
+                        text="Stale queued segment",
+                        words=[{"word": "Stale", "start": 0.0, "end": 0.4}],
+                    ),
+                    TranscriptSegment(
+                        item_id=completed_id,
+                        position=0,
+                        start_time=0.0,
+                        end_time=1.0,
+                        text="Preserved completed segment",
+                        words=[{"word": "Preserved", "start": 0.0, "end": 1.0}],
+                    ),
+                ]
+            )
+            await session.commit()
+
+        first_started = threading.Event()
+        release_first = threading.Event()
+        execution_order: list[str] = []
+
+        class RecoveryTranscriber:
+            def transcribe(
+                self,
+                audio_path: Path,
+                *,
+                language: str,
+                duration_seconds: float,
+                cancel_event: threading.Event,
+                on_progress: ProgressCallback | None = None,
+            ) -> list[TranscribedSegment]:
+                execution_order.append(audio_path.stem)
+                if len(execution_order) == 1:
+                    first_started.set()
+                    assert release_first.wait(timeout=5.0), "First recovered job not released"
+                return [
+                    TranscribedSegment(
+                        start_time=0.0,
+                        end_time=1.5,
+                        text=f"Recovered {audio_path.stem}",
+                        words=[WordTiming(word="Recovered", start=0.0, end=1.5)],
+                    )
+                ]
+
+        async with _committed_worker_client(
+            test_database_url,
+            media_storage_dir,
+            RecoveryTranscriber(),
+        ) as (client, created_project_ids):
+            created_project_ids.append(project_id)
+
+            # First recovered item (oldest created_at) should start immediately on app startup
+            assert await asyncio.to_thread(first_started.wait, 5.0)
+
+            first_mid = (await client.get(f"/api/items/{interrupted_transcribing_id}")).json()
+            second_mid = (await client.get(f"/api/items/{interrupted_queued_id}")).json()
+            completed_mid = (await client.get(f"/api/items/{completed_id}")).json()
+            failed_mid = (await client.get(f"/api/items/{failed_id}")).json()
+
+            assert first_mid["status"] == "transcribing"
+            assert first_mid["progress"] == 0
+            assert first_mid["error_message"] is None
+            assert first_mid["segments"] == []
+
+            assert second_mid["status"] == "queued"
+            assert second_mid["progress"] == 0
+            assert second_mid["segments"] == []
+
+            assert completed_mid["status"] == "completed"
+            assert completed_mid["progress"] == 100
+            assert [s["text"] for s in completed_mid["segments"]] == ["Preserved completed segment"]
+
+            assert failed_mid["status"] == "failed"
+            assert failed_mid["error_message"] == "previous decode error"
+
+            # Release the first recovered job and verify FIFO completion
+            release_first.set()
+
+            first_done = await _wait_for_item_status(
+                client, str(interrupted_transcribing_id), {"completed", "failed"}
+            )
+            second_done = await _wait_for_item_status(
+                client, str(interrupted_queued_id), {"completed", "failed"}
+            )
+
+            assert first_done["status"] == "completed"
+            assert first_done["progress"] == 100
+            assert [s["text"] for s in first_done["segments"]] == [
+                f"Recovered {interrupted_transcribing_id}"
+            ]
+
+            assert second_done["status"] == "completed"
+            assert second_done["progress"] == 100
+            assert [s["text"] for s in second_done["segments"]] == [
+                f"Recovered {interrupted_queued_id}"
+            ]
+
+            assert execution_order == [
+                str(interrupted_transcribing_id),
+                str(interrupted_queued_id),
+            ]
+    finally:
+        async with session_factory() as session:
+            await session.execute(delete(Project).where(Project.id == project_id))
+            await session.commit()
+        await engine.dispose()
+
+
+async def test_retry_failed_item_resets_status_retranscribes_and_returns_409_for_non_failed(
+    migrated_test_database: None,
+    test_database_url: str,
+    media_storage_dir: Path,
+    sample_wav_bytes: bytes,
+) -> None:
+    attempts = 0
+    second_attempt_started = threading.Event()
+    release_second_attempt = threading.Event()
+
+    class FailOnceThenBlockTranscriber:
+        def transcribe(
+            self,
+            audio_path: Path,
+            *,
+            language: str,
+            duration_seconds: float,
+            cancel_event: threading.Event,
+            on_progress: ProgressCallback | None = None,
+        ) -> list[TranscribedSegment]:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise RuntimeError("Transient GPU failure")
+            if attempts == 2:
+                second_attempt_started.set()
+                assert release_second_attempt.wait(timeout=5.0), "Second attempt not released"
+            return [
+                TranscribedSegment(
+                    start_time=0.0,
+                    end_time=1.8,
+                    text="Retried transcript succeeded",
+                    words=[
+                        WordTiming(word="Retried", start=0.0, end=0.6),
+                        WordTiming(word="transcript", start=0.6, end=1.2),
+                        WordTiming(word="succeeded", start=1.2, end=1.8),
+                    ],
+                )
+            ]
+
+    async with _committed_worker_client(
+        test_database_url,
+        media_storage_dir,
+        FailOnceThenBlockTranscriber(),
+    ) as (client, created_project_ids):
+        missing_resp = await client.post(f"/api/items/{uuid.uuid4()}/retry")
+        assert missing_resp.status_code == 404
+
+        project_resp = await client.post("/api/projects", json={"name": f"Retry-{uuid.uuid4()}"})
+        assert project_resp.status_code == 201
+        project = project_resp.json()
+        created_project_ids.append(uuid.UUID(project["id"]))
+
+        upload_resp = await client.post(
+            f"/api/projects/{project['id']}/items",
+            data={"language": "id"},
+            files={"file": ("Flaky.wav", sample_wav_bytes, "audio/wav")},
+        )
+        assert upload_resp.status_code == 201
+        item = upload_resp.json()
+
+        failed = await _wait_for_item_status(client, item["id"], {"completed", "failed"})
+        assert failed["status"] == "failed"
+        assert failed["error_message"] == "Transient GPU failure"
+
+        # Retry the Failed Item
+        retry_resp = await client.post(f"/api/items/{item['id']}/retry")
+        assert retry_resp.status_code == 200
+        retried = retry_resp.json()
+        assert retried["id"] == item["id"]
+        assert retried["status"] == "queued"
+        assert retried["progress"] == 0
+        assert retried["error_message"] is None
+
+        # Wait until retry is actively transcribing, then verify 409 on transcribing & queued items
+        assert await asyncio.to_thread(second_attempt_started.wait, 5.0)
+        transcribing_retry = await client.post(f"/api/items/{item['id']}/retry")
+        assert transcribing_retry.status_code == 409
+
+        queued_upload = await client.post(
+            f"/api/projects/{project['id']}/items",
+            data={"language": "en"},
+            files={"file": ("Waiting.wav", sample_wav_bytes, "audio/wav")},
+        )
+        assert queued_upload.status_code == 201
+        queued_item = queued_upload.json()
+        queued_retry = await client.post(f"/api/items/{queued_item['id']}/retry")
+        assert queued_retry.status_code == 409
+
+        release_second_attempt.set()
+
+        completed = await _wait_for_item_status(client, item["id"], {"completed", "failed"})
+        assert completed["status"] == "completed"
+        assert completed["progress"] == 100
+        assert completed["error_message"] is None
+        assert [seg["text"] for seg in completed["segments"]] == ["Retried transcript succeeded"]
+
+        # Retrying a Completed Item must also return 409 Conflict
+        completed_retry = await client.post(f"/api/items/{item['id']}/retry")
+        assert completed_retry.status_code == 409
+
+        # Wait for the second queued item to complete cleanly before teardown
+        queued_done = await _wait_for_item_status(
+            client, queued_item["id"], {"completed", "failed"}
+        )
+        assert queued_done["status"] == "completed"

@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import FileResponse
 from psycopg.errors import UniqueViolation
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -247,3 +247,30 @@ async def download_item_audio(
         filename=download_filename,
         content_disposition_type="attachment",
     )
+
+
+@router.post("/items/{item_id}/retry", response_model=ItemRead)
+async def retry_item(
+    item_id: uuid.UUID,
+    request: Request,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> ItemRead:
+    item = await get_item_or_404(db, item_id)
+    if item.status != "failed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only Failed Items can be retried.",
+        )
+
+    await db.execute(delete(TranscriptSegment).where(TranscriptSegment.item_id == item.id))
+    item.status = "queued"
+    item.progress = 0
+    item.error_message = None
+    await db.commit()
+    await db.refresh(item)
+
+    worker = getattr(request.app.state, "transcription_worker", None)
+    if worker is not None:
+        worker.enqueue(item.id)
+
+    return ItemRead.model_validate(item)

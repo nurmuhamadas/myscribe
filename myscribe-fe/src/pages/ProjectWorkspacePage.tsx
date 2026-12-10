@@ -6,6 +6,7 @@ import {
   FolderInput,
   Pencil,
   Plus,
+  RotateCcw,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -25,6 +26,7 @@ import { RenameItemDialog } from "@/components/RenameItemDialog";
 import { UploadItemDialog } from "@/components/UploadItemDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Progress } from "@/components/ui/progress";
 import {
   Table,
   TableBody,
@@ -54,6 +56,7 @@ import {
   itemQueryKey,
   listProjectItems,
   projectItemsQueryKey,
+  retryItem,
   type Item,
   type ItemStatus,
 } from "@/lib/items";
@@ -89,7 +92,7 @@ export function ProjectWorkspacePage() {
   const [downloadingItemId, setDownloadingItemId] = useState<string | null>(
     null,
   );
-  const [downloadErrorMessage, setDownloadErrorMessage] = useState<
+  const [itemActionErrorMessage, setItemActionErrorMessage] = useState<
     string | null
   >(null);
   const [movingFolder, setMovingFolder] = useState<Folder | null>(null);
@@ -144,6 +147,33 @@ export function ProjectWorkspacePage() {
     },
   });
 
+  const retryItemMutation = useMutation({
+    mutationFn: (target: Item) => retryItem(target.id),
+    onMutate: () => {
+      setItemActionErrorMessage(null);
+    },
+    onSuccess: async (retried) => {
+      const listKey = projectItemsQueryKey(
+        retried.project_id,
+        retried.folder_id,
+      );
+      queryClient.setQueryData<Item[]>(listKey, (current) =>
+        current?.map((existing) =>
+          existing.id === retried.id ? retried : existing,
+        ),
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: listKey }),
+        queryClient.invalidateQueries({ queryKey: itemQueryKey(retried.id) }),
+      ]);
+    },
+    onError: (error) => {
+      setItemActionErrorMessage(
+        error instanceof Error ? error.message : "Failed to retry Item.",
+      );
+    },
+  });
+
   function openDeleteDialog(target: Folder) {
     setDeleteErrorMessage(null);
     deleteFolderMutation.reset();
@@ -151,12 +181,12 @@ export function ProjectWorkspacePage() {
   }
 
   async function handleDownloadItemAudio(item: Item) {
-    setDownloadErrorMessage(null);
+    setItemActionErrorMessage(null);
     setDownloadingItemId(item.id);
     try {
       await downloadItemAudio(item);
     } catch (error) {
-      setDownloadErrorMessage(
+      setItemActionErrorMessage(
         error instanceof Error
           ? error.message
           : "Failed to download Audio Source.",
@@ -178,10 +208,18 @@ export function ProjectWorkspacePage() {
     enabled: Boolean(projectId) && projectQuery.isSuccess,
   });
 
+  const isDeletingCurrentFolder =
+    Boolean(folderId) &&
+    deleteFolderMutation.isSuccess &&
+    deleteFolderMutation.variables?.id === folderId;
+
   const folderDetailQuery = useQuery({
     queryKey: folderQueryKey(folderId ?? ""),
     queryFn: () => getFolder(folderId ?? ""),
-    enabled: Boolean(projectId && folderId) && projectQuery.isSuccess,
+    enabled:
+      Boolean(projectId && folderId) &&
+      projectQuery.isSuccess &&
+      !isDeletingCurrentFolder,
   });
 
   const isFolderReadyForItems =
@@ -464,12 +502,12 @@ export function ProjectWorkspacePage() {
         >
           Items
         </h2>
-        {downloadErrorMessage ? (
+        {itemActionErrorMessage ? (
           <div
             role="alert"
             className="border-destructive/50 bg-destructive/5 text-destructive rounded-lg border p-4 text-sm"
           >
-            {downloadErrorMessage}
+            {itemActionErrorMessage}
           </div>
         ) : null}
         {itemsQuery.isLoading ? (
@@ -525,12 +563,54 @@ export function ProjectWorkspacePage() {
                       {formatItemDuration(item.duration_seconds)}
                     </TableCell>
                     <TableCell>
-                      <Badge variant={itemStatusBadgeVariant(item.status)}>
-                        {formatItemStatus(item)}
-                      </Badge>
+                      {item.status === "transcribing" ? (
+                        <div className="flex flex-col gap-1.5">
+                          <Badge variant={itemStatusBadgeVariant(item.status)}>
+                            {formatItemStatus(item)}
+                          </Badge>
+                          <Progress
+                            value={item.progress}
+                            aria-label={`Transcription progress for ${item.name}`}
+                            className="h-1.5 w-28"
+                          />
+                        </div>
+                      ) : (
+                        <Badge
+                          variant={itemStatusBadgeVariant(item.status)}
+                          title={
+                            item.status === "failed" && item.error_message
+                              ? item.error_message
+                              : undefined
+                          }
+                        >
+                          {formatItemStatus(item)}
+                        </Badge>
+                      )}
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-1">
+                        {item.status === "failed" ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="size-8 shrink-0"
+                            aria-label={`Retry ${item.name}`}
+                            title="Retry"
+                            disabled={
+                              retryItemMutation.isPending &&
+                              retryItemMutation.variables?.id === item.id
+                            }
+                            onClick={() => {
+                              retryItemMutation.mutate(item);
+                            }}
+                          >
+                            <RotateCcw
+                              className="size-3.5"
+                              aria-hidden="true"
+                            />
+                          </Button>
+                        ) : null}
                         <Button
                           type="button"
                           variant="ghost"

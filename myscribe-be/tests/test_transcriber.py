@@ -232,3 +232,46 @@ def test_faster_whisper_transcriber_aborts_when_cancelled(tmp_path: Path) -> Non
             duration_seconds=1.0,
             cancel_event=cancel_event,
         )
+
+
+def test_faster_whisper_transcriber_handles_zero_duration_and_clamps_progress_to_99(
+    tmp_path: Path,
+) -> None:
+    audio_file = tmp_path / "sample.wav"
+    audio_file.write_bytes(b"fake")
+
+    fake_model = _FakeWhisperModel(
+        [
+            SimpleNamespace(
+                start=0.0,
+                end=2.5,
+                text="Overshooting end timestamp",
+                words=[SimpleNamespace(word="Overshooting", start=0.0, end=2.5)],
+            )
+        ]
+    )
+    transcriber = FasterWhisperTranscriber(
+        model_factory=lambda *args, **kwargs: fake_model,
+        cuda_available_fn=lambda: False,
+    )
+
+    zero_duration_updates: list[int] = []
+    segments_zero = transcriber.transcribe(
+        audio_file,
+        language="id",
+        duration_seconds=0.0,
+        cancel_event=threading.Event(),
+        on_progress=zero_duration_updates.append,
+    )
+    assert [seg.text for seg in segments_zero] == ["Overshooting end timestamp"]
+    assert zero_duration_updates == []
+
+    overshoot_updates: list[int] = []
+    transcriber.transcribe(
+        audio_file,
+        language="en",
+        duration_seconds=2.0,
+        cancel_event=threading.Event(),
+        on_progress=overshoot_updates.append,
+    )
+    assert overshoot_updates == [99]

@@ -151,6 +151,13 @@ export function updateItem(
   });
 }
 
+export function retryItem(itemId: string): Promise<Item> {
+  return requestJson<Item>(`/api/items/${itemId}/retry`, {
+    method: "POST",
+    fallbackError: "Failed to retry Item.",
+  });
+}
+
 export async function downloadItemAudio(
   item: Pick<Item, "id" | "name" | "audio_original_extension">,
 ): Promise<void> {
