@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from myscribe_be.config import Settings
 from myscribe_be.db import create_db_engine, create_session_factory, get_db
+from myscribe_be.routers.projects import router as projects_router
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +54,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             logger.exception("Database readiness check failed")
             return JSONResponse(status_code=503, content={"status": "unavailable"})
         return {"status": "ok"}
+
+    app.include_router(projects_router)
 
     return app
 

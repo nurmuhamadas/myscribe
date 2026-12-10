@@ -7,6 +7,9 @@ export const handlers = [
   http.get(apiUrl("/health"), () => {
     return HttpResponse.json({ status: "ok" });
   }),
+  http.get(apiUrl("/api/projects"), () => {
+    return HttpResponse.json([]);
+  }),
 ];
 
 export const server = setupServer(...handlers);

@@ -6,6 +6,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from alembic import context
+from myscribe_be import models  # noqa: F401
 from myscribe_be.config import Settings
 from myscribe_be.db import Base
 
@@ -18,7 +19,7 @@ target_metadata = Base.metadata
 
 
 def get_database_url() -> str:
-    return Settings().database_url
+    return config.get_main_option("sqlalchemy.url") or Settings().database_url
 
 
 def run_migrations_offline() -> None:
