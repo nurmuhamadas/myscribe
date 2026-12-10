@@ -77,10 +77,16 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
 
   useEffect(() => {
     const handleStorage = (event: StorageEvent) => {
-      if (event.key !== THEME_STORAGE_KEY) {
+      if (event.key !== null && event.key !== THEME_STORAGE_KEY) {
         return;
       }
-      setThemeState(isTheme(event.newValue) ? event.newValue : "system");
+      setThemeState(
+        event.key === null
+          ? "system"
+          : isTheme(event.newValue)
+            ? event.newValue
+            : "system",
+      );
     };
 
     window.addEventListener("storage", handleStorage);

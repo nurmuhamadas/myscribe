@@ -143,6 +143,22 @@ describe("App layout and theme", () => {
       );
     });
     expect(document.documentElement).not.toHaveClass("dark");
+
+    // Calling localStorage.clear() in another tab (key === null) also falls back to system
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "myscribe-theme",
+          newValue: "dark",
+        }),
+      );
+    });
+    expect(document.documentElement).toHaveClass("dark");
+
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: null }));
+    });
+    expect(document.documentElement).not.toHaveClass("dark");
   });
 
   it("falls back to system when localStorage has an invalid value or throws, and still switches in memory", async () => {

@@ -8,7 +8,7 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useTheme, type Theme } from "@/lib/theme";
+import { isTheme, useTheme } from "@/lib/theme";
 
 export function ThemeToggle() {
   const { theme, resolvedTheme, setTheme } = useTheme();
@@ -28,7 +28,11 @@ export function ThemeToggle() {
       <DropdownMenuContent align="end">
         <DropdownMenuRadioGroup
           value={theme}
-          onValueChange={(value) => setTheme(value as Theme)}
+          onValueChange={(value) => {
+            if (isTheme(value)) {
+              setTheme(value);
+            }
+          }}
         >
           <DropdownMenuRadioItem value="light">
             <Sun />

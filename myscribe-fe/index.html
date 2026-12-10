@@ -7,19 +7,17 @@
     <title>MyScribe</title>
     <script>
       (function () {
+        var stored = null;
         try {
-          var stored = window.localStorage.getItem("myscribe-theme");
-          var isDark =
-            stored === "dark" ||
-            (stored !== "light" &&
-              window.matchMedia("(prefers-color-scheme: dark)").matches);
-          document.documentElement.classList.toggle("dark", isDark);
+          stored = window.localStorage.getItem("myscribe-theme");
         } catch {
-          var fallbackDark =
-            typeof window.matchMedia === "function" &&
-            window.matchMedia("(prefers-color-scheme: dark)").matches;
-          document.documentElement.classList.toggle("dark", fallbackDark);
+          // Ignore storage errors and fall back to system preference
         }
+        var prefersDark =
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(prefers-color-scheme: dark)").matches;
+        var isDark = stored === "dark" || (stored !== "light" && prefersDark);
+        document.documentElement.classList.toggle("dark", isDark);
       })();
     </script>
   </head>
