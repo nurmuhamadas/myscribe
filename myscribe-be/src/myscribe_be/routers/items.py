@@ -12,8 +12,13 @@ from myscribe_be.db import get_db
 from myscribe_be.media import MediaValidationError, store_validated_audio_source
 from myscribe_be.models.folder import Folder
 from myscribe_be.models.item import Item
-from myscribe_be.routers._common import get_project_or_404
-from myscribe_be.schemas.item import ItemLanguage, ItemRead
+from myscribe_be.models.transcript_segment import TranscriptSegment
+from myscribe_be.routers._common import (
+    get_folder_breadcrumbs,
+    get_item_or_404,
+    get_project_or_404,
+)
+from myscribe_be.schemas.item import ItemDetail, ItemLanguage, ItemRead, TranscriptSegmentRead
 
 router = APIRouter(prefix="/api", tags=["items"])
 
@@ -96,6 +101,28 @@ async def list_project_items(
     return [ItemRead.model_validate(item) for item in result.scalars().all()]
 
 
+@router.get("/items/{item_id}", response_model=ItemDetail)
+async def get_item(
+    item_id: uuid.UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> ItemDetail:
+    item = await get_item_or_404(db, item_id)
+    breadcrumbs = await get_folder_breadcrumbs(db, item.folder_id)
+
+    segments_stmt = (
+        select(TranscriptSegment)
+        .where(TranscriptSegment.item_id == item.id)
+        .order_by(TranscriptSegment.position.asc())
+    )
+    segments = (await db.execute(segments_stmt)).scalars().all()
+
+    return ItemDetail(
+        **ItemRead.model_validate(item).model_dump(),
+        breadcrumbs=breadcrumbs,
+        segments=[TranscriptSegmentRead.model_validate(segment) for segment in segments],
+    )
+
+
 @router.post(
     "/projects/{project_id}/items",
     response_model=ItemRead,
@@ -150,6 +177,9 @@ async def upload_item(
             try:
                 await db.commit()
                 await db.refresh(item)
+                worker = getattr(request.app.state, "transcription_worker", None)
+                if worker is not None:
+                    worker.enqueue(item.id)
                 return ItemRead.model_validate(item)
             except IntegrityError as exc:
                 await db.rollback()

@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from myscribe_be.schemas.folder import FolderBreadcrumb
+
 ItemLanguage = Literal["id", "en"]
 ItemStatus = Literal["queued", "transcribing", "completed", "failed"]
 
@@ -23,3 +25,18 @@ class ItemRead(BaseModel):
     audio_original_extension: str
     created_at: datetime
     updated_at: datetime
+
+
+class TranscriptSegmentRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    position: int
+    start_time: float
+    end_time: float
+    text: str
+
+
+class ItemDetail(ItemRead):
+    breadcrumbs: list[FolderBreadcrumb]
+    segments: list[TranscriptSegmentRead]

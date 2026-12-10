@@ -8,7 +8,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 
 import { CreateFolderDialog } from "@/components/CreateFolderDialog";
@@ -46,6 +46,9 @@ import {
   formatItemDuration,
   formatItemStatus,
   formatItemUploadedAt,
+  hasActiveItems,
+  ITEMS_POLL_INTERVAL_MS,
+  itemQueryKey,
   listProjectItems,
   projectItemsQueryKey,
   type ItemStatus,
@@ -164,7 +167,34 @@ export function ProjectWorkspacePage() {
     queryFn: () => listProjectItems(projectId ?? "", folderId ?? null),
     enabled:
       Boolean(projectId) && projectQuery.isSuccess && isFolderReadyForItems,
+    refetchInterval: (query) =>
+      hasActiveItems(query.state.data) ? ITEMS_POLL_INTERVAL_MS : false,
   });
+
+  const previousItemStatusesRef = useRef<Map<string, ItemStatus>>(new Map());
+
+  useEffect(() => {
+    const items = itemsQuery.data;
+    if (!items) {
+      return;
+    }
+    const previousStatuses = previousItemStatusesRef.current;
+    for (const item of items) {
+      const previousStatus = previousStatuses.get(item.id);
+      if (
+        previousStatus !== undefined &&
+        previousStatus !== "completed" &&
+        item.status === "completed"
+      ) {
+        void queryClient.invalidateQueries({
+          queryKey: itemQueryKey(item.id),
+        });
+      }
+    }
+    previousItemStatusesRef.current = new Map(
+      items.map((item) => [item.id, item.status]),
+    );
+  }, [itemsQuery.data, queryClient]);
 
   if (!projectId) {
     return (

@@ -45,6 +45,18 @@ export const ACCEPTED_AUDIO_ACCEPT = [
 
 export const itemsQueryKeyPrefix = ["items"] as const;
 
+export const ITEMS_POLL_INTERVAL_MS = 1200;
+
+export function isItemActiveStatus(status: ItemStatus): boolean {
+  return status === "queued" || status === "transcribing";
+}
+
+export function hasActiveItems(
+  items: readonly Pick<Item, "status">[] | undefined,
+): boolean {
+  return Boolean(items?.some((item) => isItemActiveStatus(item.status)));
+}
+
 export function projectItemsQueryKey(
   projectId: string,
   folderId: string | null = null,

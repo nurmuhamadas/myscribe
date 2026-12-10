@@ -265,4 +265,158 @@ describe("ProjectWorkspacePage Items list", () => {
     await user.click(screen.getByRole("link", { name: /back to projects/i }));
     expect(await screen.findByText("2 Items")).toBeInTheDocument();
   });
+
+  it("polls while any displayed Item is Queued or Transcribing and stops polling once all Items reach terminal states", async () => {
+    const projectId = "00000000-0000-0000-0000-000000000020";
+    const project = makeProject({
+      id: projectId,
+      name: "Live Polling",
+      folder_count: 0,
+      item_count: 2,
+    });
+
+    const snapshots: Item[][] = [
+      [
+        makeItem({
+          id: "20000000-0000-0000-0000-000000000021",
+          project_id: projectId,
+          name: "First Clip",
+          status: "queued",
+          progress: 0,
+        }),
+        makeItem({
+          id: "20000000-0000-0000-0000-000000000022",
+          project_id: projectId,
+          name: "Second Clip",
+          status: "queued",
+          progress: 0,
+        }),
+      ],
+      [
+        makeItem({
+          id: "20000000-0000-0000-0000-000000000021",
+          project_id: projectId,
+          name: "First Clip",
+          status: "transcribing",
+          progress: 45,
+        }),
+        makeItem({
+          id: "20000000-0000-0000-0000-000000000022",
+          project_id: projectId,
+          name: "Second Clip",
+          status: "queued",
+          progress: 0,
+        }),
+      ],
+      [
+        makeItem({
+          id: "20000000-0000-0000-0000-000000000021",
+          project_id: projectId,
+          name: "First Clip",
+          status: "completed",
+          progress: 100,
+        }),
+        makeItem({
+          id: "20000000-0000-0000-0000-000000000022",
+          project_id: projectId,
+          name: "Second Clip",
+          status: "failed",
+          progress: 0,
+          error_message: "Audio decode failed",
+        }),
+      ],
+    ];
+
+    let pollCount = 0;
+    server.use(
+      http.get(apiUrl(`/api/projects/${projectId}`), () =>
+        HttpResponse.json(project),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/folders`), () =>
+        HttpResponse.json([]),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/items`), () => {
+        const index = Math.min(pollCount, snapshots.length - 1);
+        pollCount += 1;
+        return HttpResponse.json(snapshots[index]);
+      }),
+    );
+
+    renderApp({ initialEntries: [`/projects/${projectId}`] });
+
+    const table = await screen.findByRole("table", { name: /items/i });
+    expect(within(table).getAllByText("Queued")).toHaveLength(2);
+
+    await waitFor(
+      () => {
+        expect(within(table).getByText("Transcribing 45%")).toBeInTheDocument();
+      },
+      { timeout: 3000 },
+    );
+
+    await waitFor(
+      () => {
+        expect(within(table).getByText("Completed")).toBeInTheDocument();
+        expect(within(table).getByText("Failed")).toBeInTheDocument();
+      },
+      { timeout: 3000 },
+    );
+
+    const countAtTerminal = pollCount;
+    expect(countAtTerminal).toBe(3);
+
+    // Confirm polling stops once all displayed Items are Completed or Failed
+    await new Promise((resolve) => setTimeout(resolve, 1600));
+    expect(pollCount).toBe(countAtTerminal);
+  }, 10000);
+
+  it("does not poll when all initially displayed Items are already Completed or Failed", async () => {
+    const projectId = "00000000-0000-0000-0000-000000000030";
+    const project = makeProject({
+      id: projectId,
+      name: "Finished Project",
+      folder_count: 0,
+      item_count: 2,
+    });
+
+    let requestCount = 0;
+    server.use(
+      http.get(apiUrl(`/api/projects/${projectId}`), () =>
+        HttpResponse.json(project),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/folders`), () =>
+        HttpResponse.json([]),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/items`), () => {
+        requestCount += 1;
+        return HttpResponse.json([
+          makeItem({
+            id: "20000000-0000-0000-0000-000000000031",
+            project_id: projectId,
+            name: "Done Clip",
+            status: "completed",
+            progress: 100,
+          }),
+          makeItem({
+            id: "20000000-0000-0000-0000-000000000032",
+            project_id: projectId,
+            name: "Broken Clip",
+            status: "failed",
+            progress: 0,
+            error_message: "Inference error",
+          }),
+        ]);
+      }),
+    );
+
+    renderApp({ initialEntries: [`/projects/${projectId}`] });
+
+    const table = await screen.findByRole("table", { name: /items/i });
+    expect(within(table).getByText("Completed")).toBeInTheDocument();
+    expect(within(table).getByText("Failed")).toBeInTheDocument();
+    expect(requestCount).toBe(1);
+
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(requestCount).toBe(1);
+  }, 6000);
 });
