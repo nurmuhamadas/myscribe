@@ -119,11 +119,11 @@
       "source": "mattpocock/skills",
       "sourceType": "github"
     },
-    "starwind-ui": {
-      "commit": "f916642fcb05e1fbecd66492415fab6adf0c95ed",
-      "computedHash": "e4e616134c0a5a0ad9abf911a6e3c5a3e102eb97a0bda3a3b7f85c300610f9f3",
-      "skillPath": "skills/starwind-ui/SKILL.md",
-      "source": "starwind-ui/skills",
+    "shadcn": {
+      "commit": "c666d3cf934de461faf5ebfb24717cf06ab3bbd5",
+      "computedHash": "837ecde5b9364a0fd9b8c422c00476e7b3e962d94d6380d6a203d5b6913463ed",
+      "skillPath": "skills/shadcn/SKILL.md",
+      "source": "shadcn-ui/ui",
       "sourceType": "github"
     },
     "tdd": {
