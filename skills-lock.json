@@ -119,6 +119,13 @@
       "source": "mattpocock/skills",
       "sourceType": "github"
     },
+    "starwind-ui": {
+      "commit": "f916642fcb05e1fbecd66492415fab6adf0c95ed",
+      "computedHash": "e4e616134c0a5a0ad9abf911a6e3c5a3e102eb97a0bda3a3b7f85c300610f9f3",
+      "skillPath": "skills/starwind-ui/SKILL.md",
+      "source": "starwind-ui/skills",
+      "sourceType": "github"
+    },
     "tdd": {
       "commit": "1fffdf0c54d934d4cde43044cdf7477ec5284dfd",
       "computedHash": "e3e0f78ff1c2d52ffefa0378baa1e80e129d359288cf9a56f4e59afcd2aac86c",
