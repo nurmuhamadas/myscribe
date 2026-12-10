@@ -1,17 +1,26 @@
-import { useQuery } from "@tanstack/react-query";
-import { Folder, FolderOpen, Plus } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Folder, FolderOpen, Pencil, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 
 import { CreateProjectDialog } from "@/components/CreateProjectDialog";
+import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
+import { EditProjectDialog } from "@/components/EditProjectDialog";
 import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
   CardDescription,
+  CardFooter,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { listProjects, projectsQueryKey, type Project } from "@/lib/projects";
+import {
+  deleteProject,
+  listProjects,
+  projectQueryKey,
+  projectsQueryKey,
+  type Project,
+} from "@/lib/projects";
 
 function sortProjectsAlphabetically(projects: Project[]): Project[] {
   return [...projects].sort((a, b) => {
@@ -28,10 +37,31 @@ function formatFolderCount(count: number): string {
 }
 
 export function ProjectsPage() {
+  const queryClient = useQueryClient();
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
+  const [editingProject, setEditingProject] = useState<Project | null>(null);
+  const [deletingProject, setDeletingProject] = useState<Project | null>(null);
+  const [deleteErrorMessage, setDeleteErrorMessage] = useState<string | null>(
+    null,
+  );
   const projectsQuery = useQuery({
     queryKey: projectsQueryKey,
     queryFn: listProjects,
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (projectId: string) => deleteProject(projectId),
+    onSuccess: async (_data, projectId) => {
+      queryClient.removeQueries({ queryKey: projectQueryKey(projectId) });
+      await queryClient.invalidateQueries({ queryKey: projectsQueryKey });
+      setDeletingProject(null);
+      setDeleteErrorMessage(null);
+    },
+    onError: (error) => {
+      setDeleteErrorMessage(
+        error instanceof Error ? error.message : "Failed to delete Project.",
+      );
+    },
   });
 
   const projects = sortProjectsAlphabetically(projectsQuery.data ?? []);
@@ -100,6 +130,33 @@ export function ProjectsPage() {
                   <span>{formatFolderCount(project.folder_count)}</span>
                 </div>
               </CardContent>
+              <CardFooter className="justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  aria-label={`Edit ${project.name}`}
+                  onClick={() => setEditingProject(project)}
+                >
+                  <Pencil className="size-3.5" aria-hidden="true" />
+                  Edit
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  aria-label={`Delete ${project.name}`}
+                  className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  onClick={() => {
+                    setDeleteErrorMessage(null);
+                    deleteMutation.reset();
+                    setDeletingProject(project);
+                  }}
+                >
+                  <Trash2 className="size-3.5" aria-hidden="true" />
+                  Delete
+                </Button>
+              </CardFooter>
             </Card>
           ))}
         </section>
@@ -107,6 +164,35 @@ export function ProjectsPage() {
       <CreateProjectDialog
         open={isCreateDialogOpen}
         onOpenChange={setIsCreateDialogOpen}
+      />
+      <EditProjectDialog
+        project={editingProject}
+        open={editingProject !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setEditingProject(null);
+          }
+        }}
+      />
+      <DeleteConfirmDialog
+        open={deletingProject !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDeletingProject(null);
+            setDeleteErrorMessage(null);
+            deleteMutation.reset();
+          }
+        }}
+        entityLabel="Project"
+        targetName={deletingProject?.name ?? ""}
+        isPending={deleteMutation.isPending}
+        errorMessage={deleteErrorMessage}
+        onConfirm={() => {
+          if (deletingProject) {
+            setDeleteErrorMessage(null);
+            deleteMutation.mutate(deletingProject.id);
+          }
+        }}
       />
     </main>
   );

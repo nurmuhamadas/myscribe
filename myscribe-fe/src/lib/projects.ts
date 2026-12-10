@@ -14,6 +14,11 @@ export interface CreateProjectInput {
   description?: string | null;
 }
 
+export interface UpdateProjectInput {
+  name?: string;
+  description?: string | null;
+}
+
 export class ApiError extends Error {
   readonly status: number;
 
@@ -25,6 +30,10 @@ export class ApiError extends Error {
 }
 
 export const projectsQueryKey = ["projects"] as const;
+
+export function projectQueryKey(projectId: string) {
+  return ["projects", projectId] as const;
+}
 
 async function parseErrorMessage(
   response: Response,
@@ -77,4 +86,47 @@ export async function createProject(
     );
   }
   return (await response.json()) as Project;
+}
+
+export async function getProject(projectId: string): Promise<Project> {
+  const response = await fetch(apiUrl(`/api/projects/${projectId}`));
+  if (!response.ok) {
+    throw new ApiError(
+      response.status,
+      await parseErrorMessage(response, "Failed to load Project."),
+    );
+  }
+  return (await response.json()) as Project;
+}
+
+export async function updateProject(
+  projectId: string,
+  input: UpdateProjectInput,
+): Promise<Project> {
+  const response = await fetch(apiUrl(`/api/projects/${projectId}`), {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) {
+    throw new ApiError(
+      response.status,
+      await parseErrorMessage(response, "Failed to update Project."),
+    );
+  }
+  return (await response.json()) as Project;
+}
+
+export async function deleteProject(projectId: string): Promise<void> {
+  const response = await fetch(apiUrl(`/api/projects/${projectId}`), {
+    method: "DELETE",
+  });
+  if (!response.ok) {
+    throw new ApiError(
+      response.status,
+      await parseErrorMessage(response, "Failed to delete Project."),
+    );
+  }
 }
