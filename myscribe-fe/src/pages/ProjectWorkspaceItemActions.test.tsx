@@ -476,3 +476,258 @@ describe("ProjectWorkspacePage Item Delete action", () => {
     expect(projectCard).toHaveTextContent("1 Item");
   });
 });
+
+describe("ProjectWorkspacePage Export Transcript modal and multi-file download", () => {
+  it("disables Export Transcript for non-completed Items, validates modal inputs, surfaces errors, and downloads checked formats simultaneously", async () => {
+    const user = userEvent.setup();
+    const projectId = "00000000-0000-0000-0000-000000000300";
+    const completedId = "20000000-0000-0000-0000-000000000303";
+
+    const project = makeProject({
+      id: projectId,
+      name: "Export Workspace",
+      item_count: 4,
+    });
+
+    const itemsStore: Item[] = [
+      makeItem({
+        id: "20000000-0000-0000-0000-000000000301",
+        project_id: projectId,
+        name: "Queued Item",
+        status: "queued",
+        created_at: "2026-04-04T10:00:00Z",
+      }),
+      makeItem({
+        id: "20000000-0000-0000-0000-000000000302",
+        project_id: projectId,
+        name: "Transcribing Item",
+        status: "transcribing",
+        progress: 55,
+        created_at: "2026-04-03T10:00:00Z",
+      }),
+      makeItem({
+        id: completedId,
+        project_id: projectId,
+        name: "Finished Keynote",
+        status: "completed",
+        progress: 100,
+        created_at: "2026-04-02T10:00:00Z",
+      }),
+      makeItem({
+        id: "20000000-0000-0000-0000-000000000304",
+        project_id: projectId,
+        name: "Failed Item",
+        status: "failed",
+        error_message: "Audio decode failed",
+        created_at: "2026-04-01T10:00:00Z",
+      }),
+    ];
+
+    const exportRequests: Array<{
+      format: string | null;
+      maxWords: string | null;
+      maxDuration: string | null;
+      maxChars: string | null;
+      sentenceAware: string | null;
+    }> = [];
+    let failCsvOnce = true;
+
+    const downloadedAnchors: Array<{ href: string; download: string }> = [];
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:mock-export-url");
+    URL.revokeObjectURL = vi.fn();
+
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloadedAnchors.push({
+          href: this.href,
+          download: this.download,
+        });
+      });
+
+    try {
+      server.use(
+        http.get(apiUrl(`/api/projects/${projectId}`), () =>
+          HttpResponse.json(project),
+        ),
+        http.get(apiUrl(`/api/projects/${projectId}/folders`), () =>
+          HttpResponse.json([]),
+        ),
+        http.get(apiUrl(`/api/projects/${projectId}/items`), () =>
+          HttpResponse.json(itemsStore),
+        ),
+        http.get(apiUrl(`/api/items/${completedId}/export`), ({ request }) => {
+          const url = new URL(request.url);
+          const format = url.searchParams.get("format");
+          exportRequests.push({
+            format,
+            maxWords: url.searchParams.get("max_words"),
+            maxDuration: url.searchParams.get("max_duration"),
+            maxChars: url.searchParams.get("max_chars"),
+            sentenceAware: url.searchParams.get("sentence_aware"),
+          });
+
+          if (format === "csv" && failCsvOnce) {
+            failCsvOnce = false;
+            return HttpResponse.json(
+              { detail: "Export service temporarily unavailable." },
+              { status: 500 },
+            );
+          }
+
+          return new HttpResponse(`content-${format}`, {
+            status: 200,
+            headers: {
+              "Content-Type": "text/plain; charset=utf-8",
+              "Content-Disposition": `attachment; filename="Finished Keynote.${format}"`,
+            },
+          });
+        }),
+      );
+
+      renderApp({ initialEntries: [`/projects/${projectId}`] });
+
+      const table = await screen.findByRole("table", { name: /items/i });
+
+      expect(
+        within(table).getByRole("button", {
+          name: /export transcript for queued item/i,
+        }),
+      ).toBeDisabled();
+      expect(
+        within(table).getByRole("button", {
+          name: /export transcript for transcribing item/i,
+        }),
+      ).toBeDisabled();
+      expect(
+        within(table).getByRole("button", {
+          name: /export transcript for failed item/i,
+        }),
+      ).toBeDisabled();
+
+      const completedExportButton = within(table).getByRole("button", {
+        name: /export transcript for finished keynote/i,
+      });
+      expect(completedExportButton).toBeEnabled();
+
+      await user.click(completedExportButton);
+
+      const dialog = await screen.findByRole("dialog", {
+        name: /export transcript/i,
+      });
+
+      const txtCheckbox = within(dialog).getByRole("checkbox", {
+        name: /export as txt/i,
+      });
+      const csvCheckbox = within(dialog).getByRole("checkbox", {
+        name: /export as csv/i,
+      });
+      const srtCheckbox = within(dialog).getByRole("checkbox", {
+        name: /export as srt/i,
+      });
+      const sentenceAwareCheckbox = within(dialog).getByRole("checkbox", {
+        name: /sentence-aware segmentation/i,
+      });
+
+      expect(txtCheckbox).not.toBeChecked();
+      expect(csvCheckbox).not.toBeChecked();
+      expect(srtCheckbox).not.toBeChecked();
+      expect(sentenceAwareCheckbox).toBeChecked();
+
+      const maxWordsInput = within(dialog).getByLabelText(
+        /max words per segment/i,
+      );
+      const maxDurationInput = within(dialog).getByLabelText(
+        /max duration per segment/i,
+      );
+      const maxCharsInput = within(dialog).getByLabelText(
+        /max characters per segment/i,
+      );
+
+      expect(maxWordsInput).toHaveValue(8);
+      expect(maxDurationInput).toHaveValue(10);
+      expect(maxCharsInput).toHaveValue(80);
+
+      const downloadButton = within(dialog).getByRole("button", {
+        name: /^download$/i,
+      });
+      expect(downloadButton).toBeDisabled();
+
+      // Check TXT and CSV, then test numeric validation
+      await user.click(txtCheckbox);
+      await user.click(csvCheckbox);
+      expect(downloadButton).toBeEnabled();
+
+      await user.clear(maxWordsInput);
+      expect(downloadButton).toBeDisabled();
+      await user.type(maxWordsInput, "0");
+      expect(downloadButton).toBeDisabled();
+      await user.clear(maxWordsInput);
+      await user.type(maxWordsInput, "6");
+      expect(downloadButton).toBeEnabled();
+
+      await user.clear(maxDurationInput);
+      await user.type(maxDurationInput, "-1");
+      expect(downloadButton).toBeDisabled();
+      await user.clear(maxDurationInput);
+      await user.type(maxDurationInput, "4.5");
+      expect(downloadButton).toBeEnabled();
+
+      await user.clear(maxCharsInput);
+      await user.type(maxCharsInput, "1.5");
+      expect(downloadButton).toBeDisabled();
+      await user.clear(maxCharsInput);
+      await user.type(maxCharsInput, "60");
+      expect(downloadButton).toBeEnabled();
+
+      await user.click(sentenceAwareCheckbox);
+      expect(sentenceAwareCheckbox).not.toBeChecked();
+
+      // First click fails on CSV -> inline alert shown, modal remains open
+      await user.click(downloadButton);
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+        /export service temporarily unavailable/i,
+      );
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+      // Retry click succeeds and downloads both checked formats simultaneously, then closes modal
+      downloadedAnchors.length = 0;
+      exportRequests.length = 0;
+      await user.click(downloadButton);
+
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      });
+
+      expect(exportRequests).toHaveLength(2);
+      expect(exportRequests).toEqual(
+        expect.arrayContaining([
+          {
+            format: "txt",
+            maxWords: "6",
+            maxDuration: "4.5",
+            maxChars: "60",
+            sentenceAware: "false",
+          },
+          {
+            format: "csv",
+            maxWords: "6",
+            maxDuration: "4.5",
+            maxChars: "60",
+            sentenceAware: "false",
+          },
+        ]),
+      );
+      expect(downloadedAnchors.map((a) => a.download).sort()).toEqual([
+        "Finished Keynote.csv",
+        "Finished Keynote.txt",
+      ]);
+    } finally {
+      anchorClickSpy.mockRestore();
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+    }
+  });
+});

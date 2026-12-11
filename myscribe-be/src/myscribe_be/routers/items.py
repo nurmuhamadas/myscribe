@@ -1,7 +1,12 @@
+import csv
+import io
+import math
 import uuid
+from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import quote
 
 from fastapi import (
     APIRouter,
@@ -9,6 +14,7 @@ from fastapi import (
     File,
     Form,
     HTTPException,
+    Query,
     Request,
     Response,
     UploadFile,
@@ -34,6 +40,7 @@ from myscribe_be.routers._common import (
     get_project_or_404,
 )
 from myscribe_be.schemas.item import (
+    ExportFormat,
     ItemDetail,
     ItemLanguage,
     ItemRead,
@@ -374,6 +381,189 @@ async def update_item_transcript(
         **ItemRead.model_validate(item).model_dump(),
         breadcrumbs=breadcrumbs,
         segments=[TranscriptSegmentRead.model_validate(segment) for segment in new_segments],
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _ExportWord:
+    word: str
+    start: float
+    end: float
+
+
+@dataclass(frozen=True, slots=True)
+class _ExportSegment:
+    start: float
+    end: float
+    text: str
+
+
+_CLOSING_PUNCTUATION_QUOTES = "\"')]}”’»"
+
+
+def _ends_sentence(word: str) -> bool:
+    stripped = word.rstrip(_CLOSING_PUNCTUATION_QUOTES)
+    return stripped.endswith((".", "?", "!"))
+
+
+def _format_timestamp(seconds: float, *, ms_separator: str) -> str:
+    total_ms = max(0, round(seconds * 1000))
+    hours, rem = divmod(total_ms, 3_600_000)
+    minutes, rem = divmod(rem, 60_000)
+    secs, ms = divmod(rem, 1_000)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}{ms_separator}{ms:03d}"
+
+
+def _resegment_words(
+    words: list[_ExportWord],
+    *,
+    max_words: int,
+    max_duration: float,
+    max_chars: int,
+    sentence_aware: bool,
+) -> list[_ExportSegment]:
+    if not words:
+        return []
+
+    segments: list[_ExportSegment] = []
+    current_words: list[_ExportWord] = []
+    current_chars = 0
+    current_start = 0.0
+
+    for word in words:
+        if not current_words:
+            current_words = [word]
+            current_start = word.start
+            current_chars = len(word.word)
+            continue
+
+        should_break = (
+            (sentence_aware and _ends_sentence(current_words[-1].word))
+            or (len(current_words) + 1 > max_words)
+            or ((word.end - current_start) > max_duration)
+            or (current_chars + 1 + len(word.word) > max_chars)
+        )
+        if should_break:
+            segments.append(
+                _ExportSegment(
+                    start=current_start,
+                    end=current_words[-1].end,
+                    text=" ".join(entry.word for entry in current_words),
+                )
+            )
+            current_words = [word]
+            current_start = word.start
+            current_chars = len(word.word)
+        else:
+            current_words.append(word)
+            current_chars += 1 + len(word.word)
+
+    if current_words:
+        segments.append(
+            _ExportSegment(
+                start=current_start,
+                end=current_words[-1].end,
+                text=" ".join(entry.word for entry in current_words),
+            )
+        )
+
+    return segments
+
+
+def _render_export(segments: list[_ExportSegment], fmt: ExportFormat) -> tuple[bytes, str]:
+    if fmt == "txt":
+        body = "\n\n".join(seg.text for seg in segments)
+        return body.encode("utf-8"), "text/plain; charset=utf-8"
+
+    if fmt == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf, lineterminator="\n")
+        writer.writerow(["Start", "End", "Text"])
+        for seg in segments:
+            writer.writerow(
+                [
+                    _format_timestamp(seg.start, ms_separator="."),
+                    _format_timestamp(seg.end, ms_separator="."),
+                    seg.text,
+                ]
+            )
+        return buf.getvalue().encode("utf-8"), "text/csv; charset=utf-8"
+
+    blocks = [
+        (
+            f"{idx}\n"
+            f"{_format_timestamp(seg.start, ms_separator=',')} --> "
+            f"{_format_timestamp(seg.end, ms_separator=',')}\n"
+            f"{seg.text}"
+        )
+        for idx, seg in enumerate(segments, start=1)
+    ]
+    body = ("\n\n".join(blocks) + "\n") if blocks else ""
+    return body.encode("utf-8"), "application/x-subrip; charset=utf-8"
+
+
+@router.get("/items/{item_id}/export")
+async def export_item_transcript(
+    item_id: uuid.UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    format: Annotated[ExportFormat, Query()],
+    max_words: Annotated[int, Query(ge=1)],
+    max_duration: Annotated[float, Query(gt=0)],
+    max_chars: Annotated[int, Query(ge=1)],
+    sentence_aware: Annotated[bool, Query()] = True,
+) -> Response:
+    if not math.isfinite(max_duration):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="max_duration must be a finite positive number.",
+        )
+
+    item = await get_item_or_404(db, item_id)
+    if item.status != "completed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Transcript can only be exported when Item is Completed.",
+        )
+
+    segments_stmt = (
+        select(TranscriptSegment)
+        .where(TranscriptSegment.item_id == item.id)
+        .order_by(TranscriptSegment.position.asc())
+    )
+    stored_segments = (await db.execute(segments_stmt)).scalars().all()
+
+    words: list[_ExportWord] = []
+    for seg in stored_segments:
+        for entry in seg.words:
+            word_text = str(entry.get("word", "")).strip()
+            if not word_text:
+                continue
+            words.append(
+                _ExportWord(
+                    word=word_text,
+                    start=float(entry["start"]),
+                    end=float(entry["end"]),
+                )
+            )
+
+    export_segments = _resegment_words(
+        words,
+        max_words=max_words,
+        max_duration=max_duration,
+        max_chars=max_chars,
+        sentence_aware=sentence_aware,
+    )
+    content, media_type = _render_export(export_segments, format)
+
+    filename = f"{item.name}.{format}"
+    ascii_filename = filename.replace('"', "'")
+    content_disposition = (
+        f"attachment; filename=\"{ascii_filename}\"; filename*=UTF-8''{quote(filename)}"
+    )
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": content_disposition},
     )
 
 

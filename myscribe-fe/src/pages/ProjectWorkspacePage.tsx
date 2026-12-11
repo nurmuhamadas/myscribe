@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Download,
   FileAudio,
+  FileDown,
   Folder as FolderIcon,
   FolderInput,
   Pencil,
@@ -15,6 +16,7 @@ import { Link, useNavigate, useParams } from "react-router";
 
 import { CreateFolderDialog } from "@/components/CreateFolderDialog";
 import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
+import { ExportTranscriptDialog } from "@/components/ExportTranscriptDialog";
 import { MoveFolderDialog } from "@/components/MoveFolderDialog";
 import {
   ProjectWorkspaceLayout,
@@ -76,6 +78,7 @@ export function ProjectWorkspacePage() {
   const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [renamingFolder, setRenamingFolder] = useState<Folder | null>(null);
   const [renamingItem, setRenamingItem] = useState<Item | null>(null);
+  const [exportingItem, setExportingItem] = useState<Item | null>(null);
   const [downloadingItemId, setDownloadingItemId] = useState<string | null>(
     null,
   );
@@ -643,6 +646,18 @@ export function ProjectWorkspacePage() {
                           variant="ghost"
                           size="icon"
                           className="size-8 shrink-0"
+                          aria-label={`Export Transcript for ${item.name}`}
+                          title="Export Transcript"
+                          disabled={item.status !== "completed"}
+                          onClick={() => setExportingItem(item)}
+                        >
+                          <FileDown className="size-3.5" aria-hidden="true" />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-8 shrink-0"
                           aria-label={`Download Audio for ${item.name}`}
                           title="Download Audio"
                           disabled={downloadingItemId === item.id}
@@ -705,6 +720,16 @@ export function ProjectWorkspacePage() {
         onOpenChange={(open) => {
           if (!open) {
             setRenamingFolder(null);
+          }
+        }}
+      />
+
+      <ExportTranscriptDialog
+        item={exportingItem}
+        open={exportingItem !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setExportingItem(null);
           }
         }}
       />

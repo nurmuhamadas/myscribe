@@ -8,6 +8,15 @@ import type { FolderBreadcrumb } from "@/lib/folders";
 
 export type ItemLanguage = "id" | "en";
 export type ItemStatus = "queued" | "transcribing" | "completed" | "failed";
+export type ExportFormat = "txt" | "csv" | "srt";
+
+export interface ExportTranscriptInput {
+  formats: ExportFormat[];
+  maxWords: number;
+  maxDuration: number;
+  maxChars: number;
+  sentenceAware: boolean;
+}
 
 export interface Item {
   id: string;
@@ -257,4 +266,35 @@ export async function downloadItemAudio(
   });
   const fallbackFilename = `${item.name}${item.audio_original_extension}`;
   triggerBlobDownload(blob, filename ?? fallbackFilename);
+}
+
+export async function exportItemTranscript(
+  item: Pick<Item, "id" | "name">,
+  input: ExportTranscriptInput,
+): Promise<void> {
+  const downloads = await Promise.all(
+    input.formats.map(async (format) => {
+      const params = new URLSearchParams({
+        format,
+        max_words: String(input.maxWords),
+        max_duration: String(input.maxDuration),
+        max_chars: String(input.maxChars),
+        sentence_aware: String(input.sentenceAware),
+      });
+      const file = await requestBlob(
+        `/api/items/${item.id}/export?${params.toString()}`,
+        {
+          fallbackError: `Failed to export Transcript as ${format.toUpperCase()}.`,
+        },
+      );
+      return {
+        blob: file.blob,
+        filename: file.filename ?? `${item.name}.${format}`,
+      };
+    }),
+  );
+
+  for (const { blob, filename } of downloads) {
+    triggerBlobDownload(blob, filename);
+  }
 }

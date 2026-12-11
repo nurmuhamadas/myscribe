@@ -3,6 +3,7 @@ import {
   Clock,
   Download,
   FileAudio,
+  FileDown,
   Globe,
   Pencil,
   RotateCcw,
@@ -12,6 +13,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 
 import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
+import { ExportTranscriptDialog } from "@/components/ExportTranscriptDialog";
 import {
   ProjectWorkspaceLayout,
   WorkspaceNotFound,
@@ -219,6 +221,7 @@ export function ItemDetailPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [isRenameOpen, setIsRenameOpen] = useState(false);
+  const [isExportOpen, setIsExportOpen] = useState(false);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
   const [actionErrorMessage, setActionErrorMessage] = useState<string | null>(
@@ -472,6 +475,20 @@ export function ItemDetailPage() {
       <Button
         type="button"
         variant="outline"
+        disabled={item.status !== "completed" || isTranscriptDirty}
+        title={
+          isTranscriptDirty
+            ? "Save or cancel Transcript changes before exporting."
+            : "Export Transcript"
+        }
+        onClick={() => setIsExportOpen(true)}
+      >
+        <FileDown className="size-4" aria-hidden="true" />
+        Export Transcript
+      </Button>
+      <Button
+        type="button"
+        variant="outline"
         disabled={isDownloading}
         onClick={() => {
           void handleDownloadAudio(item);
@@ -545,6 +562,12 @@ export function ItemDetailPage() {
           </div>
         </dl>
 
+        {isTranscriptDirty ? (
+          <p className="text-muted-foreground text-xs">
+            Save or cancel Transcript changes before exporting.
+          </p>
+        ) : null}
+
         {actionErrorMessage ? (
           <div
             role="alert"
@@ -598,6 +621,12 @@ export function ItemDetailPage() {
         item={item}
         open={isRenameOpen}
         onOpenChange={setIsRenameOpen}
+      />
+
+      <ExportTranscriptDialog
+        item={item}
+        open={isExportOpen}
+        onOpenChange={setIsExportOpen}
       />
 
       <DeleteConfirmDialog

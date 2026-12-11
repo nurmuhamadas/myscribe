@@ -1011,3 +1011,144 @@ describe("ItemDetailPage Transcript editing", () => {
     expect(patchPayloads).toHaveLength(3);
   });
 });
+
+describe("ItemDetailPage Export Transcript", () => {
+  it("disables Export Transcript when not Completed or when Transcript has unsaved edits, and downloads all checked formats", async () => {
+    const user = userEvent.setup();
+    const projectId = "00000000-0000-0000-0000-000000000501";
+    const itemId = "20000000-0000-0000-0000-000000000501";
+
+    const project = makeProject({
+      id: projectId,
+      name: "Podcasts",
+      item_count: 1,
+    });
+    let currentItem = makeItemDetail({
+      id: itemId,
+      project_id: projectId,
+      name: "Episode 42",
+      status: "transcribing",
+      progress: 40,
+      segments: [],
+    });
+
+    const downloadedAnchors: Array<{ href: string; download: string }> = [];
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:mock-detail-export-url");
+    URL.revokeObjectURL = vi.fn();
+
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        downloadedAnchors.push({
+          href: this.href,
+          download: this.download,
+        });
+      });
+
+    try {
+      server.use(
+        http.get(apiUrl(`/api/projects/${projectId}`), () =>
+          HttpResponse.json(project),
+        ),
+        http.get(apiUrl(`/api/projects/${projectId}/folders`), () =>
+          HttpResponse.json([]),
+        ),
+        http.get(apiUrl(`/api/items/${itemId}`), () =>
+          HttpResponse.json(currentItem),
+        ),
+        http.get(apiUrl(`/api/items/${itemId}/export`), ({ request }) => {
+          const url = new URL(request.url);
+          const format = url.searchParams.get("format");
+          return new HttpResponse(`exported-${format}`, {
+            status: 200,
+            headers: {
+              "Content-Type": "text/plain; charset=utf-8",
+              "Content-Disposition": `attachment; filename="Episode 42.${format}"`,
+            },
+          });
+        }),
+      );
+
+      renderApp({ initialEntries: [`/projects/${projectId}/items/${itemId}`] });
+
+      const exportButton = await screen.findByRole("button", {
+        name: /export transcript/i,
+      });
+      expect(exportButton).toBeDisabled();
+
+      // Transition to completed with segments on next poll
+      currentItem = {
+        ...currentItem,
+        status: "completed",
+        progress: 100,
+        segments: [
+          {
+            id: "30000000-0000-0000-0000-000000000501",
+            position: 0,
+            start_time: 0,
+            end_time: 2.5,
+            text: "Hello world.",
+          },
+        ],
+      };
+
+      await waitFor(
+        () => {
+          expect(exportButton).toBeEnabled();
+        },
+        { timeout: 3000 },
+      );
+
+      // Editing a segment disables Export Transcript and shows save/cancel reminder
+      const textbox = await screen.findByRole("textbox");
+      await user.type(textbox, " More text.");
+
+      expect(exportButton).toBeDisabled();
+      expect(
+        screen.getByText(/save or cancel.*before exporting/i),
+      ).toBeInTheDocument();
+
+      // Cancelling edits re-enables Export Transcript and clears the reminder
+      await user.click(screen.getByRole("button", { name: /^cancel$/i }));
+      expect(exportButton).toBeEnabled();
+      expect(
+        screen.queryByText(/save or cancel.*before exporting/i),
+      ).not.toBeInTheDocument();
+
+      // Open Export Transcript modal, check all 3 formats, and download simultaneously
+      await user.click(exportButton);
+      const dialog = await screen.findByRole("dialog", {
+        name: /export transcript/i,
+      });
+
+      await user.click(
+        within(dialog).getByRole("checkbox", { name: /export as txt/i }),
+      );
+      await user.click(
+        within(dialog).getByRole("checkbox", { name: /export as csv/i }),
+      );
+      await user.click(
+        within(dialog).getByRole("checkbox", { name: /export as srt/i }),
+      );
+      await user.click(
+        within(dialog).getByRole("button", { name: /^download$/i }),
+      );
+
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      });
+
+      expect(downloadedAnchors.map((a) => a.download).sort()).toEqual([
+        "Episode 42.csv",
+        "Episode 42.srt",
+        "Episode 42.txt",
+      ]);
+    } finally {
+      anchorClickSpy.mockRestore();
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+    }
+  });
+});

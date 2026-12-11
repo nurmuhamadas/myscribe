@@ -5,6 +5,14 @@ import { afterAll, afterEach, beforeAll, beforeEach } from "vitest";
 import { installMatchMedia } from "./matchMedia";
 import { server } from "./server";
 
+if (typeof globalThis.ResizeObserver === "undefined") {
+  globalThis.ResizeObserver = class ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+}
+
 // jsdom 26 omits Blob.prototype.arrayBuffer/text/stream, which causes MSW +
 // undici fetch to hang when reading multipart FormData bodies containing File.
 if (typeof Blob !== "undefined" && !Blob.prototype.arrayBuffer) {

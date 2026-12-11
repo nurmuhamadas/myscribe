@@ -8,6 +8,7 @@ from myscribe_be.schemas.folder import FolderBreadcrumb
 
 ItemLanguage = Literal["id", "en"]
 ItemStatus = Literal["queued", "transcribing", "completed", "failed"]
+ExportFormat = Literal["txt", "csv", "srt"]
 
 
 def _validate_item_name(value: str) -> str:
