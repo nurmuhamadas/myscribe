@@ -2,6 +2,7 @@ import { Link, Route, Routes } from "react-router";
 
 import { AppLayout } from "@/components/AppLayout";
 import { Button } from "@/components/ui/button";
+import { ItemDetailPage } from "@/pages/ItemDetailPage";
 import { ProjectsPage } from "@/pages/ProjectsPage";
 import { ProjectWorkspacePage } from "@/pages/ProjectWorkspacePage";
 
@@ -25,6 +26,10 @@ export function App() {
         <Route
           path="/projects/:projectId/folders/:folderId"
           element={<ProjectWorkspacePage />}
+        />
+        <Route
+          path="/projects/:projectId/items/:itemId"
+          element={<ItemDetailPage />}
         />
         <Route path="*" element={<NotFoundPage />} />
       </Route>

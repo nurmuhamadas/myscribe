@@ -13,25 +13,43 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from myscribe_be.config import Settings
 from myscribe_be.db import create_db_engine, create_session_factory, get_db
 from myscribe_be.routers.folders import router as folders_router
+from myscribe_be.routers.items import router as items_router
 from myscribe_be.routers.projects import router as projects_router
+from myscribe_be.transcription import FasterWhisperTranscriber, Transcriber
+from myscribe_be.worker import TranscriptionWorker
 
 logger = logging.getLogger(__name__)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    transcriber: Transcriber | None = None,
+) -> FastAPI:
     app_settings = settings or Settings()
+    app_transcriber = transcriber or FasterWhisperTranscriber()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine = create_db_engine(app_settings.database_url)
+        session_factory = create_session_factory(engine)
+        worker = TranscriptionWorker(
+            session_factory=session_factory,
+            media_storage_dir=app_settings.media_storage_dir,
+            transcriber=app_transcriber,
+        )
         app.state.engine = engine
-        app.state.session_factory = create_session_factory(engine)
+        app.state.session_factory = session_factory
+        app.state.transcription_worker = worker
+        await worker.start()
         try:
             yield
         finally:
+            await worker.stop()
             await engine.dispose()
 
     app = FastAPI(title=app_settings.app_name, lifespan=lifespan)
+    app.state.settings = app_settings
 
     app.add_middleware(
         CORSMiddleware,
@@ -39,6 +57,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["Content-Disposition"],
     )
 
     @app.get("/health")
@@ -58,6 +77,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(projects_router)
     app.include_router(folders_router)
+    app.include_router(items_router)
 
     return app
 

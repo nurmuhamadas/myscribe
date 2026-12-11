@@ -66,11 +66,24 @@ async def db_session(
 
 
 @pytest.fixture
+def media_storage_dir(tmp_path: Path) -> Path:
+    path = tmp_path / "media"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+@pytest.fixture
 async def async_client(
     test_database_url: str,
     db_session: AsyncSession,
+    media_storage_dir: Path,
 ) -> AsyncIterator[AsyncClient]:
-    app = create_app(Settings(database_url=test_database_url))
+    app = create_app(
+        Settings(
+            database_url=test_database_url,
+            media_storage_dir=media_storage_dir,
+        )
+    )
 
     async def override_get_db() -> AsyncIterator[AsyncSession]:
         yield db_session

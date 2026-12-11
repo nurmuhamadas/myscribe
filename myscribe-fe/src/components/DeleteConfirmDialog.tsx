@@ -13,16 +13,21 @@ interface DeleteConfirmDialogProps {
   onOpenChange: (open: boolean) => void;
   entityLabel: string;
   targetName: string;
+  warningText?: string;
   isPending?: boolean;
   errorMessage?: string | null;
   onConfirm: () => void;
 }
+
+const DEFAULT_WARNING_TEXT =
+  "All nested Folders and Items inside it will be permanently deleted. This action cannot be undone.";
 
 export function DeleteConfirmDialog({
   open,
   onOpenChange,
   entityLabel,
   targetName,
+  warningText = DEFAULT_WARNING_TEXT,
   isPending = false,
   errorMessage = null,
   onConfirm,
@@ -34,9 +39,8 @@ export function DeleteConfirmDialog({
           <DialogTitle>Delete {entityLabel}</DialogTitle>
           <DialogDescription>
             Are you sure you want to delete{" "}
-            <span className="text-foreground font-medium">{targetName}</span>?
-            All nested Folders and Items inside it will be permanently deleted.
-            This action cannot be undone.
+            <span className="text-foreground font-medium">{targetName}</span>?{" "}
+            {warningText}
           </DialogDescription>
         </DialogHeader>
 

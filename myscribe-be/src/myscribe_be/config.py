@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,3 +13,4 @@ class Settings(BaseSettings):
     app_name: str = "MyScribe API"
     cors_origins: list[str] = ["http://localhost:5173"]
     database_url: str = "postgresql+psycopg://myscribe:myscribe@localhost:5432/myscribe"
+    media_storage_dir: Path = Path("data/media")

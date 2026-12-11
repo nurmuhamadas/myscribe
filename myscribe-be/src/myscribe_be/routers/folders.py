@@ -1,16 +1,22 @@
 import uuid
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import func, literal, select
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from myscribe_be.db import get_db
 from myscribe_be.models.folder import Folder
-from myscribe_be.routers._common import commit_or_409, get_project_or_404
+from myscribe_be.models.item import Item
+from myscribe_be.routers._common import (
+    commit_or_409,
+    delete_entity_with_items,
+    get_folder_breadcrumbs,
+    get_folder_or_404,
+    get_project_or_404,
+)
 from myscribe_be.schemas.folder import (
-    FolderBreadcrumb,
     FolderCreate,
     FolderDetail,
     FolderRead,
@@ -20,16 +26,6 @@ from myscribe_be.schemas.folder import (
 router = APIRouter(prefix="/api", tags=["folders"])
 
 DUPLICATE_FOLDER_NAME_DETAIL = "A Folder with this name already exists in this location."
-
-
-async def _get_folder_or_404(db: AsyncSession, folder_id: uuid.UUID) -> Folder:
-    folder = await db.get(Folder, folder_id)
-    if folder is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Folder not found.",
-        )
-    return folder
 
 
 @router.get("/projects/{project_id}/folders", response_model=list[FolderRead])
@@ -94,32 +90,9 @@ async def get_folder(
     folder_id: uuid.UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> FolderDetail:
-    folder = await _get_folder_or_404(db, folder_id)
+    folder = await get_folder_or_404(db, folder_id)
 
-    ancestors_cte = (
-        select(
-            Folder.id,
-            Folder.parent_id,
-            Folder.name,
-            literal(0).label("depth"),
-        )
-        .where(Folder.id == folder_id)
-        .cte(name="ancestors", recursive=True)
-    )
-    parent_alias = aliased(Folder)
-    ancestors_cte = ancestors_cte.union_all(
-        select(
-            parent_alias.id,
-            parent_alias.parent_id,
-            parent_alias.name,
-            (ancestors_cte.c.depth + 1).label("depth"),
-        ).join(ancestors_cte, parent_alias.id == ancestors_cte.c.parent_id)
-    )
-    breadcrumbs_stmt = select(ancestors_cte.c.id, ancestors_cte.c.name).order_by(
-        ancestors_cte.c.depth.desc()
-    )
-    breadcrumbs_rows = (await db.execute(breadcrumbs_stmt)).all()
-    breadcrumbs = [FolderBreadcrumb(id=row.id, name=row.name) for row in breadcrumbs_rows]
+    breadcrumbs = await get_folder_breadcrumbs(db, folder.id)
 
     children_stmt = (
         select(Folder)
@@ -146,7 +119,7 @@ async def update_folder(
     payload: FolderUpdate,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> FolderRead:
-    folder = await _get_folder_or_404(db, folder_id)
+    folder = await get_folder_or_404(db, folder_id)
 
     if "parent_id" in payload.model_fields_set:
         target_parent_id = payload.parent_id
@@ -202,9 +175,32 @@ async def update_folder(
 @router.delete("/folders/{folder_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_folder(
     folder_id: uuid.UUID,
+    request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> Response:
-    folder = await _get_folder_or_404(db, folder_id)
-    await db.delete(folder)
-    await db.commit()
+    folder = await get_folder_or_404(db, folder_id)
+
+    descendants_cte = (
+        select(Folder.id)
+        .where(Folder.id == folder.id)
+        .cte(name="folder_descendants", recursive=True)
+    )
+    child_alias = aliased(Folder)
+    descendants_cte = descendants_cte.union_all(
+        select(child_alias.id).join(descendants_cte, child_alias.parent_id == descendants_cte.c.id)
+    )
+    affected_items = (
+        await db.execute(
+            select(Item.id, Item.audio_storage_path).where(
+                Item.folder_id.in_(select(descendants_cte.c.id))
+            )
+        )
+    ).all()
+
+    await delete_entity_with_items(
+        db,
+        request,
+        folder,
+        [(row.id, row.audio_storage_path) for row in affected_items],
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
