@@ -16,13 +16,15 @@ Delegate all hands-on work, including debugging, to subagents, each started with
 
 Communication to and from subagents should be sparse. Communicate primarily through **context pointers**: to the spec, tickets, research notes, and previous commits. Don't duplicate information already available via pointers.
 
-**Implementer subagents** should be run in the background where possible for maximum concurrency.
+**Implementer subagents** should be run in the background where possible for maximum concurrency. Point each at `docs/agents/environment.md` for the test database and sandbox gotchas.
+
+**Resuming:** a subagent that dies (quota, restart) leaves its worktree behind. Before relaunching, run `git worktree list`, `git status` and `git log` in it, then start a fresh subagent in the same worktree with a pointer to the leftover uncommitted work; reviewing partial work beats restarting it.
 
 ## Steps
 
 1. Read the spec and tickets to understand the task graph.
 
-2. (optional) Use an **exploration subagent** to conduct any exploration required by the tickets - relevant codebase files or external documentation. Ensure the exploration subagent can save files - it should save its markdown notes in a directory outside the repo, accessible by all future subagents. This lets **implementer subagents** focus on implementation rather than exploration.
+2. (optional) Use an **exploration subagent** to conduct any exploration required by the tickets - relevant codebase files or external documentation. Ensure the exploration subagent can save files - it should save its markdown notes, and the fetched spec and ticket bodies, in a directory outside the repo that outlives the session (not a per-conversation scratch dir), accessible by all future subagents. This lets **implementer subagents** focus on implementation rather than exploration.
 
 3. Create the integration branch. If the issue tracker closes work through PRs, or the user asks for one, open a draft PR after the first merge in step 5 (a branch with no commits ahead of main can't open one), marked as closing the spec and tickets.
 
