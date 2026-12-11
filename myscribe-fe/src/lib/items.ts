@@ -4,6 +4,7 @@ import {
   requestVoid,
   triggerBlobDownload,
 } from "@/lib/api";
+import type { FolderBreadcrumb } from "@/lib/folders";
 
 export type ItemLanguage = "id" | "en";
 export type ItemStatus = "queued" | "transcribing" | "completed" | "failed";
@@ -21,6 +22,19 @@ export interface Item {
   audio_original_extension: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface TranscriptSegment {
+  id: string;
+  position: number;
+  start_time: number;
+  end_time: number;
+  text: string;
+}
+
+export interface ItemDetail extends Item {
+  breadcrumbs: FolderBreadcrumb[];
+  segments: TranscriptSegment[];
 }
 
 export interface UploadItemInput {
@@ -87,6 +101,12 @@ export function listProjectItems(
   });
 }
 
+export function getItem(itemId: string): Promise<ItemDetail> {
+  return requestJson<ItemDetail>(`/api/items/${itemId}`, {
+    fallbackError: "Failed to load Item.",
+  });
+}
+
 export function formatItemDuration(durationSeconds: number): string {
   const totalSeconds = Math.max(0, Math.round(durationSeconds));
   const hours = Math.floor(totalSeconds / 3600);
@@ -98,6 +118,44 @@ export function formatItemDuration(durationSeconds: number): string {
     return `${hours}:${paddedMinutes}:${paddedSeconds}`;
   }
   return `${paddedMinutes}:${paddedSeconds}`;
+}
+
+export function formatSegmentTimestamp(seconds: number): string {
+  const totalSeconds = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const remainingSeconds = totalSeconds % 60;
+  const paddedMinutes = String(minutes).padStart(2, "0");
+  const paddedSeconds = String(remainingSeconds).padStart(2, "0");
+  if (hours > 0) {
+    const paddedHours = String(hours).padStart(2, "0");
+    return `${paddedHours}:${paddedMinutes}:${paddedSeconds}`;
+  }
+  return `${paddedMinutes}:${paddedSeconds}`;
+}
+
+export function formatItemLanguage(language: ItemLanguage): string {
+  switch (language) {
+    case "id":
+      return "Indonesian";
+    case "en":
+      return "English";
+  }
+}
+
+export function itemStatusBadgeVariant(
+  status: ItemStatus,
+): "secondary" | "default" | "outline" | "destructive" {
+  switch (status) {
+    case "queued":
+      return "secondary";
+    case "transcribing":
+      return "default";
+    case "completed":
+      return "outline";
+    case "failed":
+      return "destructive";
+  }
 }
 
 export function formatItemUploadedAt(isoString: string): string {

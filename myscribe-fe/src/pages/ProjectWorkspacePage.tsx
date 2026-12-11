@@ -55,6 +55,7 @@ import {
   hasActiveItems,
   ITEMS_POLL_INTERVAL_MS,
   itemQueryKey,
+  itemStatusBadgeVariant,
   listProjectItems,
   projectItemsQueryKey,
   retryItem,
@@ -63,21 +64,6 @@ import {
 } from "@/lib/items";
 import { sortByNameAlphabetically } from "@/lib/naming";
 import { getProject, projectQueryKey, projectsQueryKey } from "@/lib/projects";
-
-function itemStatusBadgeVariant(
-  status: ItemStatus,
-): "secondary" | "default" | "outline" | "destructive" {
-  switch (status) {
-    case "queued":
-      return "secondary";
-    case "transcribing":
-      return "default";
-    case "completed":
-      return "outline";
-    case "failed":
-      return "destructive";
-  }
-}
 
 export function ProjectWorkspacePage() {
   const { projectId, folderId } = useParams<{
@@ -586,13 +572,16 @@ export function ProjectWorkspacePage() {
                 {(itemsQuery.data ?? []).map((item) => (
                   <TableRow key={item.id}>
                     <TableCell className="max-w-xs font-medium">
-                      <div className="flex items-center gap-2.5">
+                      <Link
+                        to={`/projects/${project.id}/items/${item.id}`}
+                        className="flex items-center gap-2.5 hover:underline"
+                      >
                         <FileAudio
                           className="text-muted-foreground size-4 shrink-0"
                           aria-hidden="true"
                         />
                         <span className="truncate">{item.name}</span>
-                      </div>
+                      </Link>
                     </TableCell>
                     <TableCell className="text-muted-foreground">
                       {formatItemUploadedAt(item.created_at)}
