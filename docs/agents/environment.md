@@ -22,3 +22,7 @@ Progress spinners flood the context. Use `git push -q`, `gh ... 2>&1 | tail -5`,
 ## Dependency drift
 
 `faster-whisper` imports `av` (PyAV) with its own API assumptions, and tests use a fake `Transcriber`. `myscribe-be/tests/test_audio_decoding.py` runs the real decoder; keep `av` bounded in `pyproject.toml` and run that test after any `uv lock --upgrade`.
+
+## Inspecting installed tooling
+
+Inspect configuration read-only: `--help` output, status subcommands (e.g. `graphify hook status`), and `ls` the config dirs (`~/.config/opencode/`, `~/.gemini/config/`). Installer and uninstaller verbs (`graphify install`, `graphify uninstall`, and their platform variants) mutate global agent config, so run them only when asked to install or remove.

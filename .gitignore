@@ -22,3 +22,6 @@ myscribe-be/data/
 # OS / Editor
 .DS_Store
 Thumbs.db
+
+# graphify
+graphify-out/
