@@ -5,6 +5,8 @@ description = "MyScribe backend API"
 requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.14.0",
+    # faster-whisper 1.2.x calls av.open(metadata_errors=...), removed in newer PyAV.
+    "av>=14.0.0,<16",
     "fastapi[standard]>=0.115.0",
     "faster-whisper>=1.2.1",
     "psycopg[binary]>=3.2.0",
