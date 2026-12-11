@@ -8,7 +8,7 @@ import {
   RotateCcw,
   Trash2,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 
 import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
@@ -21,6 +21,7 @@ import { RenameItemDialog } from "@/components/RenameItemDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
+import { Textarea } from "@/components/ui/textarea";
 import { isNotFoundError } from "@/lib/api";
 import { listProjectFolders, projectFoldersQueryKey } from "@/lib/folders";
 import {
@@ -38,12 +39,48 @@ import {
   itemStatusBadgeVariant,
   projectItemsQueryKey,
   retryItem,
+  updateItemTranscript,
   type Item,
   type ItemDetail,
+  type TranscriptSegment,
 } from "@/lib/items";
 import { getProject, projectQueryKey, projectsQueryKey } from "@/lib/projects";
 
-function TranscriptPreview({ item }: { item: ItemDetail }) {
+function areSegmentsEqual(
+  draftSegments: readonly TranscriptSegment[],
+  savedSegments: readonly TranscriptSegment[],
+): boolean {
+  if (draftSegments.length !== savedSegments.length) {
+    return false;
+  }
+  return draftSegments.every(
+    (segment, index) =>
+      segment.id === savedSegments[index].id &&
+      segment.text === savedSegments[index].text,
+  );
+}
+
+function TranscriptEditor({
+  item,
+  draftSegments,
+  isDirty,
+  isSaving,
+  saveErrorMessage,
+  onChangeSegmentText,
+  onRemoveSegment,
+  onSave,
+  onCancel,
+}: {
+  item: ItemDetail;
+  draftSegments: TranscriptSegment[];
+  isDirty: boolean;
+  isSaving: boolean;
+  saveErrorMessage: string | null;
+  onChangeSegmentText: (segmentId: string, text: string) => void;
+  onRemoveSegment: (segmentId: string) => void;
+  onSave: () => void;
+  onCancel: () => void;
+}) {
   if (item.status === "queued") {
     return (
       <p className="text-muted-foreground text-sm">
@@ -81,7 +118,24 @@ function TranscriptPreview({ item }: { item: ItemDetail }) {
     );
   }
 
-  if (item.segments.length === 0) {
+  const controls = isDirty ? (
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={isSaving}
+        onClick={onCancel}
+      >
+        Cancel
+      </Button>
+      <Button type="button" size="sm" disabled={isSaving} onClick={onSave}>
+        {isSaving ? "Saving..." : "Save Changes"}
+      </Button>
+    </div>
+  ) : null;
+
+  if (item.segments.length === 0 && !isDirty) {
     return (
       <div className="rounded-lg border border-dashed px-6 py-10 text-center">
         <p className="text-muted-foreground text-sm">
@@ -93,19 +147,67 @@ function TranscriptPreview({ item }: { item: ItemDetail }) {
   }
 
   return (
-    <ol aria-label="Transcript" className="divide-y rounded-lg border">
-      {item.segments.map((segment) => (
-        <li key={segment.id} className="flex gap-4 px-4 py-3 text-sm">
-          <time
-            dateTime={`PT${segment.start_time}S`}
-            className="text-muted-foreground w-20 shrink-0 font-mono tabular-nums"
-          >
-            {formatSegmentTimestamp(segment.start_time)}
-          </time>
-          <p className="min-w-0 flex-1 leading-relaxed">{segment.text}</p>
-        </li>
-      ))}
-    </ol>
+    <div className="space-y-3">
+      {controls}
+
+      {saveErrorMessage ? (
+        <div
+          role="alert"
+          className="border-destructive/50 bg-destructive/5 text-destructive rounded-lg border p-3 text-sm"
+        >
+          {saveErrorMessage}
+        </div>
+      ) : null}
+
+      {draftSegments.length === 0 ? (
+        <div className="rounded-lg border border-dashed px-6 py-10 text-center">
+          <p className="text-muted-foreground text-sm">
+            All Segments have been removed. Click Save Changes to clear the
+            Transcript, or Cancel to restore them.
+          </p>
+        </div>
+      ) : (
+        <ol aria-label="Transcript" className="divide-y rounded-lg border">
+          {draftSegments.map((segment, index) => {
+            const timestamp = formatSegmentTimestamp(segment.start_time);
+            return (
+              <li
+                key={segment.id}
+                className="flex items-start gap-4 px-4 py-3 text-sm"
+              >
+                <time
+                  dateTime={`PT${segment.start_time}S`}
+                  className="text-muted-foreground w-20 shrink-0 pt-2 font-mono tabular-nums"
+                >
+                  {timestamp}
+                </time>
+                <Textarea
+                  value={segment.text}
+                  onChange={(event) =>
+                    onChangeSegmentText(segment.id, event.target.value)
+                  }
+                  aria-label={`Segment ${index + 1} text at ${timestamp}`}
+                  rows={2}
+                  disabled={isSaving}
+                  className="min-h-[2.75rem] min-w-0 flex-1 resize-y leading-relaxed"
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Remove segment ${index + 1}`}
+                  disabled={isSaving}
+                  onClick={() => onRemoveSegment(segment.id)}
+                  className="text-muted-foreground hover:text-destructive shrink-0"
+                >
+                  <Trash2 className="size-4" aria-hidden="true" />
+                </Button>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </div>
   );
 }
 
@@ -125,6 +227,8 @@ export function ItemDetailPage() {
   const [deleteErrorMessage, setDeleteErrorMessage] = useState<string | null>(
     null,
   );
+  const [draftSegments, setDraftSegments] = useState<TranscriptSegment[]>([]);
+  const [saveErrorMessage, setSaveErrorMessage] = useState<string | null>(null);
 
   const projectQuery = useQuery({
     queryKey: projectQueryKey(projectId ?? ""),
@@ -146,6 +250,46 @@ export function ItemDetailPage() {
       query.state.data && isItemActiveStatus(query.state.data.status)
         ? ITEMS_POLL_INTERVAL_MS
         : false,
+  });
+
+  const savedSegments = itemDetailQuery.data?.segments ?? [];
+  useEffect(() => {
+    if (itemDetailQuery.data) {
+      setDraftSegments(itemDetailQuery.data.segments);
+      setSaveErrorMessage(null);
+    }
+  }, [itemDetailQuery.data]);
+
+  const isTranscriptDirty =
+    itemDetailQuery.data?.status === "completed" &&
+    !areSegmentsEqual(draftSegments, savedSegments);
+
+  const saveTranscriptMutation = useMutation({
+    mutationFn: ({
+      targetItemId,
+      segments,
+    }: {
+      targetItemId: string;
+      segments: TranscriptSegment[];
+    }) =>
+      updateItemTranscript(targetItemId, {
+        segments: segments.map(({ id, text }) => ({ id, text })),
+      }),
+    onMutate: () => {
+      setSaveErrorMessage(null);
+    },
+    onSuccess: (updated) => {
+      queryClient.setQueryData<ItemDetail>(itemQueryKey(updated.id), updated);
+      setDraftSegments(updated.segments);
+      setSaveErrorMessage(null);
+    },
+    onError: (error) => {
+      setSaveErrorMessage(
+        error instanceof Error
+          ? error.message
+          : "Failed to save Transcript changes.",
+      );
+    },
   });
 
   const retryItemMutation = useMutation({
@@ -418,7 +562,35 @@ export function ItemDetailPage() {
         >
           Transcript
         </h2>
-        <TranscriptPreview item={item} />
+        <TranscriptEditor
+          item={item}
+          draftSegments={draftSegments}
+          isDirty={isTranscriptDirty}
+          isSaving={saveTranscriptMutation.isPending}
+          saveErrorMessage={saveErrorMessage}
+          onChangeSegmentText={(segmentId, text) => {
+            setDraftSegments((current) =>
+              current.map((segment) =>
+                segment.id === segmentId ? { ...segment, text } : segment,
+              ),
+            );
+          }}
+          onRemoveSegment={(segmentId) => {
+            setDraftSegments((current) =>
+              current.filter((segment) => segment.id !== segmentId),
+            );
+          }}
+          onSave={() => {
+            saveTranscriptMutation.mutate({
+              targetItemId: item.id,
+              segments: draftSegments,
+            });
+          }}
+          onCancel={() => {
+            setDraftSegments(item.segments);
+            setSaveErrorMessage(null);
+          }}
+        />
       </section>
 
       <RenameItemDialog

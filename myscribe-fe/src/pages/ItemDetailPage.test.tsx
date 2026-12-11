@@ -782,3 +782,232 @@ describe("ItemDetailPage Item actions", () => {
     ).toHaveAttribute("aria-current", "page");
   });
 });
+
+describe("ItemDetailPage Transcript editing", () => {
+  it("reveals Save Changes and Cancel when editing or removing Segments, and Cancel reverts without saving", async () => {
+    const user = userEvent.setup();
+    const projectId = "00000000-0000-0000-0000-000000000501";
+    const itemId = "20000000-0000-0000-0000-000000000501";
+    const project = makeProject({ id: projectId, name: "Edit Project" });
+    const itemDetail = makeItemDetail({
+      id: itemId,
+      project_id: projectId,
+      name: "Editable Clip",
+      status: "completed",
+      progress: 100,
+      segments: [
+        {
+          id: "30000000-0000-0000-0000-000000000501",
+          position: 0,
+          start_time: 0,
+          end_time: 3,
+          text: "First segment.",
+        },
+        {
+          id: "30000000-0000-0000-0000-000000000502",
+          position: 1,
+          start_time: 4,
+          end_time: 8,
+          text: "Second segment.",
+        },
+      ],
+    });
+
+    let patchCalls = 0;
+    server.use(
+      http.get(apiUrl(`/api/projects/${projectId}`), () =>
+        HttpResponse.json(project),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/folders`), () =>
+        HttpResponse.json([]),
+      ),
+      http.get(apiUrl(`/api/items/${itemId}`), () =>
+        HttpResponse.json(itemDetail),
+      ),
+      http.patch(apiUrl(`/api/items/${itemId}/transcript`), () => {
+        patchCalls += 1;
+        return HttpResponse.json(itemDetail);
+      }),
+    );
+
+    renderApp({ initialEntries: [`/projects/${projectId}/items/${itemId}`] });
+
+    const transcript = await screen.findByRole("list", { name: /transcript/i });
+    const textboxes = within(transcript).getAllByRole("textbox");
+    expect(textboxes).toHaveLength(2);
+    expect(textboxes[0]).toHaveValue("First segment.");
+    expect(textboxes[1]).toHaveValue("Second segment.");
+
+    // Save Changes and Cancel are hidden before any edits
+    expect(
+      screen.queryByRole("button", { name: /save changes/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /^cancel$/i }),
+    ).not.toBeInTheDocument();
+
+    // Edit first segment
+    await user.clear(textboxes[0]);
+    await user.type(textboxes[0], "Edited first segment.");
+
+    expect(
+      screen.getByRole("button", { name: /save changes/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /^cancel$/i }),
+    ).toBeInTheDocument();
+
+    // Remove second segment
+    const removeButtons = within(transcript).getAllByRole("button", {
+      name: /remove segment/i,
+    });
+    await user.click(removeButtons[1]);
+    expect(within(transcript).getAllByRole("textbox")).toHaveLength(1);
+
+    // Click Cancel to revert all edits without making a PATCH request
+    await user.click(screen.getByRole("button", { name: /^cancel$/i }));
+    expect(patchCalls).toBe(0);
+
+    const revertedTextboxes = within(transcript).getAllByRole("textbox");
+    expect(revertedTextboxes).toHaveLength(2);
+    expect(revertedTextboxes[0]).toHaveValue("First segment.");
+    expect(revertedTextboxes[1]).toHaveValue("Second segment.");
+    expect(
+      screen.queryByRole("button", { name: /save changes/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("persists Save Changes, surfaces save errors without losing edits, and transitions to empty state when all Segments are removed", async () => {
+    const user = userEvent.setup();
+    const projectId = "00000000-0000-0000-0000-000000000502";
+    const itemId = "20000000-0000-0000-0000-000000000502";
+    const project = makeProject({ id: projectId, name: "Save Project" });
+
+    let currentDetail = makeItemDetail({
+      id: itemId,
+      project_id: projectId,
+      name: "Saveable Clip",
+      status: "completed",
+      progress: 100,
+      segments: [
+        {
+          id: "30000000-0000-0000-0000-000000000511",
+          position: 0,
+          start_time: 0,
+          end_time: 2,
+          text: "Um filler",
+        },
+        {
+          id: "30000000-0000-0000-0000-000000000512",
+          position: 1,
+          start_time: 3,
+          end_time: 6,
+          text: "Keep me",
+        },
+      ],
+    });
+
+    let failNextSave = true;
+    const patchPayloads: Array<{
+      segments: Array<{ id: string; text: string }>;
+    }> = [];
+
+    server.use(
+      http.get(apiUrl(`/api/projects/${projectId}`), () =>
+        HttpResponse.json(project),
+      ),
+      http.get(apiUrl(`/api/projects/${projectId}/folders`), () =>
+        HttpResponse.json([]),
+      ),
+      http.get(apiUrl(`/api/items/${itemId}`), () =>
+        HttpResponse.json(currentDetail),
+      ),
+      http.patch(
+        apiUrl(`/api/items/${itemId}/transcript`),
+        async ({ request }) => {
+          const body = (await request.json()) as {
+            segments: Array<{ id: string; text: string }>;
+          };
+          patchPayloads.push(body);
+          if (failNextSave) {
+            failNextSave = false;
+            return HttpResponse.json(
+              { detail: "Failed to persist transcript." },
+              { status: 500 },
+            );
+          }
+
+          const byId = new Map(
+            currentDetail.segments.map((segment) => [segment.id, segment]),
+          );
+          const nextSegments = body.segments
+            .map((entry) => {
+              const existing = byId.get(entry.id);
+              const trimmed = entry.text.trim();
+              if (!existing || !trimmed) {
+                return null;
+              }
+              return { ...existing, text: trimmed };
+            })
+            .filter((entry): entry is NonNullable<typeof entry> =>
+              Boolean(entry),
+            )
+            .map((entry, index) => ({ ...entry, position: index }));
+
+          currentDetail = { ...currentDetail, segments: nextSegments };
+          return HttpResponse.json(currentDetail);
+        },
+      ),
+    );
+
+    renderApp({ initialEntries: [`/projects/${projectId}/items/${itemId}`] });
+
+    const transcript = await screen.findByRole("list", { name: /transcript/i });
+    const textboxes = within(transcript).getAllByRole("textbox");
+
+    // Clear first segment to whitespace and update second segment
+    await user.clear(textboxes[0]);
+    await user.type(textboxes[0], "   ");
+    await user.clear(textboxes[1]);
+    await user.type(textboxes[1], "  Updated keep me  ");
+
+    // First Save Changes fails -> inline error alert, edits preserved
+    await user.click(screen.getByRole("button", { name: /save changes/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Failed to persist transcript.",
+    );
+    expect(within(transcript).getAllByRole("textbox")[1]).toHaveValue(
+      "  Updated keep me  ",
+    );
+
+    // Retry Save Changes -> succeeds, drops empty segment, trims remaining
+    await user.click(screen.getByRole("button", { name: /save changes/i }));
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: /save changes/i }),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    const savedTextboxes = within(
+      screen.getByRole("list", { name: /transcript/i }),
+    ).getAllByRole("textbox");
+    expect(savedTextboxes).toHaveLength(1);
+    expect(savedTextboxes[0]).toHaveValue("Updated keep me");
+
+    // Remove the last remaining segment and save -> transitions to empty-transcript state
+    await user.click(screen.getByRole("button", { name: /remove segment 1/i }));
+    expect(
+      screen.getByText(/all segments have been removed/i),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /save changes/i }));
+    expect(
+      await screen.findByText(/no speech was detected in this audio source/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("list", { name: /transcript/i }),
+    ).not.toBeInTheDocument();
+    expect(patchPayloads).toHaveLength(3);
+  });
+});

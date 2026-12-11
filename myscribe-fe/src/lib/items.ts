@@ -47,6 +47,15 @@ export interface UpdateItemInput {
   name: string;
 }
 
+export interface TranscriptSegmentUpdateInput {
+  id: string;
+  text: string;
+}
+
+export interface UpdateItemTranscriptInput {
+  segments: TranscriptSegmentUpdateInput[];
+}
+
 export const ACCEPTED_AUDIO_EXTENSIONS = [
   ".mp3",
   ".mp4",
@@ -211,6 +220,18 @@ export function updateItem(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
     fallbackError: "Failed to rename Item.",
+  });
+}
+
+export function updateItemTranscript(
+  itemId: string,
+  input: UpdateItemTranscriptInput,
+): Promise<ItemDetail> {
+  return requestJson<ItemDetail>(`/api/items/${itemId}/transcript`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+    fallbackError: "Failed to save Transcript changes.",
   });
 }
 

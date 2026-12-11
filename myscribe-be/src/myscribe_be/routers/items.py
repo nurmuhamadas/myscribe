@@ -1,6 +1,7 @@
 import uuid
+from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import (
     APIRouter,
@@ -38,6 +39,7 @@ from myscribe_be.schemas.item import (
     ItemRead,
     ItemUpdate,
     TranscriptSegmentRead,
+    TranscriptUpdate,
 )
 
 router = APIRouter(prefix="/api", tags=["items"])
@@ -235,6 +237,144 @@ async def update_item(
     await commit_or_409(db, DUPLICATE_ITEM_NAME_DETAIL)
     await db.refresh(item)
     return ItemRead.model_validate(item)
+
+
+def _realign_segment_words(
+    old_words: list[dict[str, Any]],
+    new_text: str,
+    *,
+    segment_start: float,
+    segment_end: float,
+) -> list[dict[str, float | str]]:
+    """Preserve original Whisper timings for unchanged words and distribute edited spans."""
+    new_tokens = new_text.split()
+    if not new_tokens:
+        return []
+
+    old_entries = [entry for entry in old_words if str(entry.get("word", "")).strip()]
+    old_tokens = [str(entry["word"]).strip() for entry in old_entries]
+
+    opcodes = SequenceMatcher(a=old_tokens, b=new_tokens, autojunk=False).get_opcodes()
+    aligned: list[dict[str, float | str]] = []
+
+    for idx, (tag, i1, _i2, j1, j2) in enumerate(opcodes):
+        if tag == "equal":
+            for offset in range(j2 - j1):
+                entry = old_entries[i1 + offset]
+                aligned.append(
+                    {
+                        "word": new_tokens[j1 + offset],
+                        "start": float(entry["start"]),
+                        "end": float(entry["end"]),
+                    }
+                )
+        elif tag in ("replace", "insert"):
+            raw_start = float(aligned[-1]["end"]) if aligned else segment_start
+            next_anchor_start = segment_end
+            for next_tag, ni1, _ni2, _nj1, _nj2 in opcodes[idx + 1 :]:
+                if next_tag == "equal":
+                    next_anchor_start = float(old_entries[ni1]["start"])
+                    break
+
+            window_start = max(segment_start, min(raw_start, segment_end))
+            window_end = max(window_start, min(next_anchor_start, segment_end))
+
+            span_words = new_tokens[j1:j2]
+            weights = [max(1, len(word)) for word in span_words]
+            total_weight = sum(weights)
+            duration = window_end - window_start
+            cursor = window_start
+
+            for offset, (word, weight) in enumerate(zip(span_words, weights, strict=True)):
+                if offset == len(span_words) - 1:
+                    word_end = window_end
+                else:
+                    word_end = round(cursor + duration * (weight / total_weight), 6)
+                    word_end = max(cursor, min(word_end, window_end))
+                aligned.append({"word": word, "start": cursor, "end": word_end})
+                cursor = word_end
+
+    return aligned
+
+
+@router.patch("/items/{item_id}/transcript", response_model=ItemDetail)
+@router.put("/items/{item_id}/transcript", response_model=ItemDetail, include_in_schema=False)
+async def update_item_transcript(
+    item_id: uuid.UUID,
+    payload: TranscriptUpdate,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> ItemDetail:
+    item = await get_item_or_404(db, item_id)
+    if item.status != "completed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Transcript can only be edited when Item is Completed.",
+        )
+
+    existing_stmt = (
+        select(TranscriptSegment)
+        .where(TranscriptSegment.item_id == item.id)
+        .order_by(TranscriptSegment.position.asc())
+    )
+    existing_segments = (await db.execute(existing_stmt)).scalars().all()
+    existing_by_id = {segment.id: segment for segment in existing_segments}
+
+    seen_ids: set[uuid.UUID] = set()
+    kept_updates: list[tuple[TranscriptSegment, str]] = []
+    for seg_update in payload.segments:
+        if seg_update.id in seen_ids:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Duplicate Segment ID in Transcript update.",
+            )
+        seen_ids.add(seg_update.id)
+
+        existing = existing_by_id.get(seg_update.id)
+        if existing is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Unknown Segment ID for this Item.",
+            )
+
+        trimmed_text = seg_update.text.strip()
+        if not trimmed_text:
+            continue
+        kept_updates.append((existing, trimmed_text))
+
+    await db.execute(delete(TranscriptSegment).where(TranscriptSegment.item_id == item.id))
+    await db.flush()
+
+    new_segments: list[TranscriptSegment] = []
+    for position, (existing, trimmed_text) in enumerate(kept_updates):
+        realigned_words = _realign_segment_words(
+            existing.words,
+            trimmed_text,
+            segment_start=existing.start_time,
+            segment_end=existing.end_time,
+        )
+        new_segments.append(
+            TranscriptSegment(
+                id=existing.id,
+                item_id=item.id,
+                position=position,
+                start_time=existing.start_time,
+                end_time=existing.end_time,
+                text=trimmed_text,
+                words=realigned_words,
+            )
+        )
+    if new_segments:
+        db.add_all(new_segments)
+
+    await db.commit()
+    await db.refresh(item)
+
+    breadcrumbs = await get_folder_breadcrumbs(db, item.folder_id)
+    return ItemDetail(
+        **ItemRead.model_validate(item).model_dump(),
+        breadcrumbs=breadcrumbs,
+        segments=[TranscriptSegmentRead.model_validate(segment) for segment in new_segments],
+    )
 
 
 @router.get("/items/{item_id}/audio")

@@ -57,6 +57,15 @@ class TranscriptSegmentRead(BaseModel):
     text: str
 
 
+class TranscriptSegmentUpdate(BaseModel):
+    id: uuid.UUID
+    text: str
+
+
+class TranscriptUpdate(BaseModel):
+    segments: list[TranscriptSegmentUpdate]
+
+
 class ItemDetail(ItemRead):
     breadcrumbs: list[FolderBreadcrumb]
     segments: list[TranscriptSegmentRead]
