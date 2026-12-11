@@ -12,6 +12,7 @@ from sqlalchemy.orm import aliased
 from myscribe_be.models.folder import Folder
 from myscribe_be.models.item import Item
 from myscribe_be.models.project import Project
+from myscribe_be.models.transcript_segment import TranscriptSegment
 from myscribe_be.schemas.folder import FolderBreadcrumb
 
 
@@ -92,6 +93,19 @@ async def get_folder_breadcrumbs(
     return [FolderBreadcrumb(id=row.id, name=row.name) for row in breadcrumbs_rows]
 
 
+async def get_item_transcript_segments(
+    db: AsyncSession,
+    item_id: uuid.UUID,
+) -> list[TranscriptSegment]:
+    """Return all TranscriptSegments for an Item ordered by position."""
+    stmt = (
+        select(TranscriptSegment)
+        .where(TranscriptSegment.item_id == item_id)
+        .order_by(TranscriptSegment.position.asc())
+    )
+    return list((await db.execute(stmt)).scalars().all())
+
+
 def cancel_worker_items(request: Request, item_ids: Iterable[uuid.UUID]) -> None:
     ids = list(item_ids)
     if not ids:
@@ -107,3 +121,17 @@ def delete_audio_source_files(request: Request, audio_storage_paths: Iterable[st
         if not relative_path:
             continue
         (media_storage_dir / relative_path).unlink(missing_ok=True)
+
+
+async def delete_entity_with_items(
+    db: AsyncSession,
+    request: Request,
+    entity: object,
+    affected_items: Iterable[tuple[uuid.UUID, str]],
+) -> None:
+    """Delete an entity, cancel affected worker jobs, commit, and unlink Audio Sources."""
+    items_list = list(affected_items)
+    await db.delete(entity)
+    cancel_worker_items(request, [item_id for item_id, _ in items_list])
+    await db.commit()
+    delete_audio_source_files(request, [audio_path for _, audio_path in items_list])

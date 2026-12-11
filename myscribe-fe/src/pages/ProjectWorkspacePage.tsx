@@ -49,8 +49,6 @@ import {
   type Folder,
 } from "@/lib/folders";
 import {
-  deleteItem,
-  downloadItemAudio,
   formatItemDuration,
   formatItemStatus,
   formatItemUploadedAt,
@@ -60,12 +58,13 @@ import {
   itemStatusBadgeVariant,
   listProjectItems,
   projectItemsQueryKey,
-  retryItem,
+  projectItemsQueryKeyPrefix,
   type Item,
   type ItemStatus,
 } from "@/lib/items";
 import { sortByNameAlphabetically } from "@/lib/naming";
 import { getProject, projectQueryKey, projectsQueryKey } from "@/lib/projects";
+import { ITEM_DELETE_WARNING_TEXT, useItemActions } from "@/lib/useItemActions";
 
 export function ProjectWorkspacePage() {
   const { projectId, folderId } = useParams<{
@@ -79,21 +78,26 @@ export function ProjectWorkspacePage() {
   const [renamingFolder, setRenamingFolder] = useState<Folder | null>(null);
   const [renamingItem, setRenamingItem] = useState<Item | null>(null);
   const [exportingItem, setExportingItem] = useState<Item | null>(null);
-  const [downloadingItemId, setDownloadingItemId] = useState<string | null>(
-    null,
-  );
-  const [itemActionErrorMessage, setItemActionErrorMessage] = useState<
-    string | null
-  >(null);
   const [movingFolder, setMovingFolder] = useState<Folder | null>(null);
   const [deletingFolder, setDeletingFolder] = useState<Folder | null>(null);
   const [deleteErrorMessage, setDeleteErrorMessage] = useState<string | null>(
     null,
   );
   const [deletingItem, setDeletingItem] = useState<Item | null>(null);
-  const [deleteItemErrorMessage, setDeleteItemErrorMessage] = useState<
-    string | null
-  >(null);
+
+  const {
+    actionErrorMessage: itemActionErrorMessage,
+    deleteErrorMessage: deleteItemErrorMessage,
+    setDeleteErrorMessage: setDeleteItemErrorMessage,
+    downloadingItemId,
+    retryItemMutation,
+    deleteItemMutation,
+    handleDownloadItemAudio,
+  } = useItemActions({
+    onDeleteSuccess: () => {
+      setDeletingItem(null);
+    },
+  });
 
   const deleteFolderMutation = useMutation({
     mutationFn: (target: Folder) => deleteFolder(target.id),
@@ -127,6 +131,9 @@ export function ProjectWorkspacePage() {
           queryKey: foldersQueryKeyPrefix,
         }),
         queryClient.invalidateQueries({
+          queryKey: projectItemsQueryKeyPrefix(deleted.project_id),
+        }),
+        queryClient.invalidateQueries({
           queryKey: projectQueryKey(deleted.project_id),
         }),
         queryClient.invalidateQueries({
@@ -141,86 +148,16 @@ export function ProjectWorkspacePage() {
     },
   });
 
-  const retryItemMutation = useMutation({
-    mutationFn: (target: Item) => retryItem(target.id),
-    onMutate: () => {
-      setItemActionErrorMessage(null);
-    },
-    onSuccess: async (retried) => {
-      const listKey = projectItemsQueryKey(
-        retried.project_id,
-        retried.folder_id,
-      );
-      queryClient.setQueryData<Item[]>(listKey, (current) =>
-        current?.map((existing) =>
-          existing.id === retried.id ? retried : existing,
-        ),
-      );
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: listKey }),
-        queryClient.invalidateQueries({ queryKey: itemQueryKey(retried.id) }),
-      ]);
-    },
-    onError: (error) => {
-      setItemActionErrorMessage(
-        error instanceof Error ? error.message : "Failed to retry Item.",
-      );
-    },
-  });
-
   function openDeleteDialog(target: Folder) {
     setDeleteErrorMessage(null);
     deleteFolderMutation.reset();
     setDeletingFolder(target);
   }
 
-  const deleteItemMutation = useMutation({
-    mutationFn: (target: Item) => deleteItem(target.id),
-    onSuccess: async (_data, deleted) => {
-      setDeletingItem(null);
-      setDeleteItemErrorMessage(null);
-
-      queryClient.removeQueries({ queryKey: itemQueryKey(deleted.id) });
-
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: projectItemsQueryKey(deleted.project_id, deleted.folder_id),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: projectQueryKey(deleted.project_id),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: projectsQueryKey,
-        }),
-      ]);
-    },
-    onError: (error) => {
-      setDeleteItemErrorMessage(
-        error instanceof Error ? error.message : "Failed to delete Item.",
-      );
-    },
-  });
-
   function openDeleteItemDialog(target: Item) {
     setDeleteItemErrorMessage(null);
     deleteItemMutation.reset();
     setDeletingItem(target);
-  }
-
-  async function handleDownloadItemAudio(item: Item) {
-    setItemActionErrorMessage(null);
-    setDownloadingItemId(item.id);
-    try {
-      await downloadItemAudio(item);
-    } catch (error) {
-      setItemActionErrorMessage(
-        error instanceof Error
-          ? error.message
-          : "Failed to download Audio Source.",
-      );
-    } finally {
-      setDownloadingItemId((current) => (current === item.id ? null : current));
-    }
   }
 
   const projectQuery = useQuery({
@@ -790,7 +727,7 @@ export function ProjectWorkspacePage() {
         }}
         entityLabel="Item"
         targetName={deletingItem?.name ?? ""}
-        warningText="Its Audio Source and Transcript will be permanently deleted. This action cannot be undone."
+        warningText={ITEM_DELETE_WARNING_TEXT}
         isPending={deleteItemMutation.isPending}
         errorMessage={deleteItemErrorMessage}
         onConfirm={() => {

@@ -824,7 +824,7 @@ describe("ItemDetailPage Transcript editing", () => {
       http.get(apiUrl(`/api/items/${itemId}`), () =>
         HttpResponse.json(itemDetail),
       ),
-      http.patch(apiUrl(`/api/items/${itemId}/transcript`), () => {
+      http.put(apiUrl(`/api/items/${itemId}/transcript`), () => {
         patchCalls += 1;
         return HttpResponse.json(itemDetail);
       }),
@@ -922,7 +922,7 @@ describe("ItemDetailPage Transcript editing", () => {
       http.get(apiUrl(`/api/items/${itemId}`), () =>
         HttpResponse.json(currentDetail),
       ),
-      http.patch(
+      http.put(
         apiUrl(`/api/items/${itemId}/transcript`),
         async ({ request }) => {
           const body = (await request.json()) as {

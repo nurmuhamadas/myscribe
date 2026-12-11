@@ -98,11 +98,18 @@ export function hasActiveItems(
   return Boolean(items?.some((item) => isItemActiveStatus(item.status)));
 }
 
+export function projectItemsQueryKeyPrefix(projectId: string) {
+  return ["projects", projectId, "items"] as const;
+}
+
 export function projectItemsQueryKey(
   projectId: string,
   folderId: string | null = null,
 ) {
-  return ["projects", projectId, "items", folderId ?? "root"] as const;
+  return [
+    ...projectItemsQueryKeyPrefix(projectId),
+    folderId ?? "root",
+  ] as const;
 }
 
 export function itemQueryKey(itemId: string) {
@@ -237,7 +244,7 @@ export function updateItemTranscript(
   input: UpdateItemTranscriptInput,
 ): Promise<ItemDetail> {
   return requestJson<ItemDetail>(`/api/items/${itemId}/transcript`, {
-    method: "PATCH",
+    method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
     fallbackError: "Failed to save Transcript changes.",

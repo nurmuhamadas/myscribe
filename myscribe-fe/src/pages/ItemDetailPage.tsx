@@ -27,8 +27,6 @@ import { Textarea } from "@/components/ui/textarea";
 import { isNotFoundError } from "@/lib/api";
 import { listProjectFolders, projectFoldersQueryKey } from "@/lib/folders";
 import {
-  deleteItem,
-  downloadItemAudio,
   formatItemDuration,
   formatItemLanguage,
   formatItemStatus,
@@ -39,14 +37,12 @@ import {
   ITEMS_POLL_INTERVAL_MS,
   itemQueryKey,
   itemStatusBadgeVariant,
-  projectItemsQueryKey,
-  retryItem,
   updateItemTranscript,
-  type Item,
   type ItemDetail,
   type TranscriptSegment,
 } from "@/lib/items";
-import { getProject, projectQueryKey, projectsQueryKey } from "@/lib/projects";
+import { getProject, projectQueryKey } from "@/lib/projects";
+import { ITEM_DELETE_WARNING_TEXT, useItemActions } from "@/lib/useItemActions";
 
 function areSegmentsEqual(
   draftSegments: readonly TranscriptSegment[],
@@ -223,15 +219,26 @@ export function ItemDetailPage() {
   const [isRenameOpen, setIsRenameOpen] = useState(false);
   const [isExportOpen, setIsExportOpen] = useState(false);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
-  const [isDownloading, setIsDownloading] = useState(false);
-  const [actionErrorMessage, setActionErrorMessage] = useState<string | null>(
-    null,
-  );
-  const [deleteErrorMessage, setDeleteErrorMessage] = useState<string | null>(
-    null,
-  );
   const [draftSegments, setDraftSegments] = useState<TranscriptSegment[]>([]);
   const [saveErrorMessage, setSaveErrorMessage] = useState<string | null>(null);
+
+  const {
+    actionErrorMessage,
+    deleteErrorMessage,
+    setDeleteErrorMessage,
+    downloadingItemId,
+    retryItemMutation,
+    deleteItemMutation,
+    handleDownloadItemAudio,
+  } = useItemActions({
+    onDeleteSuccess: (deleted) => {
+      setIsDeleteOpen(false);
+      const destination = deleted.folder_id
+        ? `/projects/${deleted.project_id}/folders/${deleted.folder_id}`
+        : `/projects/${deleted.project_id}`;
+      navigate(destination, { replace: true });
+    },
+  });
 
   const projectQuery = useQuery({
     queryKey: projectQueryKey(projectId ?? ""),
@@ -294,77 +301,6 @@ export function ItemDetailPage() {
       );
     },
   });
-
-  const retryItemMutation = useMutation({
-    mutationFn: (target: Item) => retryItem(target.id),
-    onMutate: () => {
-      setActionErrorMessage(null);
-    },
-    onSuccess: async (retried) => {
-      queryClient.setQueryData<ItemDetail>(
-        itemQueryKey(retried.id),
-        (current) =>
-          current ? { ...current, ...retried, segments: [] } : current,
-      );
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: itemQueryKey(retried.id) }),
-        queryClient.invalidateQueries({
-          queryKey: projectItemsQueryKey(retried.project_id, retried.folder_id),
-        }),
-      ]);
-    },
-    onError: (error) => {
-      setActionErrorMessage(
-        error instanceof Error ? error.message : "Failed to retry Item.",
-      );
-    },
-  });
-
-  const deleteItemMutation = useMutation({
-    mutationFn: (target: Item) => deleteItem(target.id),
-    onSuccess: async (_data, deleted) => {
-      setIsDeleteOpen(false);
-      setDeleteErrorMessage(null);
-
-      const destination = deleted.folder_id
-        ? `/projects/${deleted.project_id}/folders/${deleted.folder_id}`
-        : `/projects/${deleted.project_id}`;
-      navigate(destination, { replace: true });
-
-      queryClient.removeQueries({ queryKey: itemQueryKey(deleted.id) });
-
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: projectItemsQueryKey(deleted.project_id, deleted.folder_id),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: projectQueryKey(deleted.project_id),
-        }),
-        queryClient.invalidateQueries({ queryKey: projectsQueryKey }),
-      ]);
-    },
-    onError: (error) => {
-      setDeleteErrorMessage(
-        error instanceof Error ? error.message : "Failed to delete Item.",
-      );
-    },
-  });
-
-  async function handleDownloadAudio(item: Item) {
-    setActionErrorMessage(null);
-    setIsDownloading(true);
-    try {
-      await downloadItemAudio(item);
-    } catch (error) {
-      setActionErrorMessage(
-        error instanceof Error
-          ? error.message
-          : "Failed to download Audio Source.",
-      );
-    } finally {
-      setIsDownloading(false);
-    }
-  }
 
   if (!projectId || !itemId) {
     return (
@@ -489,9 +425,9 @@ export function ItemDetailPage() {
       <Button
         type="button"
         variant="outline"
-        disabled={isDownloading}
+        disabled={downloadingItemId !== null}
         onClick={() => {
-          void handleDownloadAudio(item);
+          void handleDownloadItemAudio(item);
         }}
       >
         <Download className="size-4" aria-hidden="true" />
@@ -640,7 +576,7 @@ export function ItemDetailPage() {
         }}
         entityLabel="Item"
         targetName={item.name}
-        warningText="Its Audio Source and Transcript will be permanently deleted. This action cannot be undone."
+        warningText={ITEM_DELETE_WARNING_TEXT}
         isPending={deleteItemMutation.isPending}
         errorMessage={deleteErrorMessage}
         onConfirm={() => {

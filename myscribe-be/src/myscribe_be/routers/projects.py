@@ -10,9 +10,8 @@ from myscribe_be.models.folder import Folder
 from myscribe_be.models.item import Item
 from myscribe_be.models.project import Project
 from myscribe_be.routers._common import (
-    cancel_worker_items,
     commit_or_409,
-    delete_audio_source_files,
+    delete_entity_with_items,
     get_project_or_404,
 )
 from myscribe_be.schemas.project import ProjectCreate, ProjectRead, ProjectUpdate
@@ -143,8 +142,10 @@ async def delete_project(
             select(Item.id, Item.audio_storage_path).where(Item.project_id == project.id)
         )
     ).all()
-    await db.delete(project)
-    cancel_worker_items(request, [row.id for row in affected_items])
-    await db.commit()
-    delete_audio_source_files(request, [row.audio_storage_path for row in affected_items])
+    await delete_entity_with_items(
+        db,
+        request,
+        project,
+        [(row.id, row.audio_storage_path) for row in affected_items],
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
